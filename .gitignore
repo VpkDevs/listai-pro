@@ -20,3 +20,8 @@ __pycache__/
 .venv/
 venv/
 
+# Local integration test output (tracked test fixtures are unaffected).
+test-sandbox/
+.lister-test-perms
+
+/coverage-preview.lcov

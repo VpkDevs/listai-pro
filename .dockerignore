@@ -1,0 +1,17 @@
+.git
+.github
+.env
+.env.*
+**/.env
+**/.env.*
+node_modules
+**/node_modules
+data
+scratch
+uploads
+test-sandbox
+coverage
+*.log
+**/*.log
+**/*.pem
+**/*.key

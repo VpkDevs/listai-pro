@@ -14,9 +14,9 @@ console.log("===================================================================
 
 // 1. Check Node.js Version
 const majorVersion = parseInt(process.versions.node.split('.')[0], 10);
-if (majorVersion < 18) {
+if (majorVersion < 22) {
   console.error(`❌ Error: Node.js version ${process.versions.node} is not supported.`);
-  console.error("Minimum required version is Node.js v18.0.0. Please upgrade.");
+  console.error("Minimum required version is Node.js v22.0.0. Please upgrade.");
   process.exit(1);
 }
 console.log("✔ Node.js version check passed.");

@@ -5,6 +5,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const sellerScope = require('./lib/sellerScope');
 
 const envPath = path.resolve(process.cwd(), '.env');
 
@@ -31,20 +32,20 @@ if (!fs.existsSync(scratchDir)) {
 // [HARDENING] Billing records (who has paid, plans, saved BYOK keys).
 const billingDbPath = path.join(scratchDir, 'billing_status.json');
 
-const tempPath = path.join(dataDir, 'temp-listing.json');
+let tempPath = path.join(dataDir, 'temp-listing.json');
 const recoveryPath = path.join(dataDir, 'lister-recovery.json');
 const logPath = path.join(dataDir, 'lister-audit.log');
-const historyPath = path.join(dataDir, 'listings-history.json');
+let historyPath = path.join(dataDir, 'listings-history.json');
 const dlqPath = path.join(dataDir, 'pending-syncs.json');
 // [WAVE1-A] Listing templates storage (user-saved reusable field sets).
-const templatesPath = path.join(dataDir, 'templates.json');
+let templatesPath = path.join(dataDir, 'templates.json');
 // [WAVE1-B] Persistent store for user-visible background-task error notifications.
 const notificationsPath = path.join(dataDir, 'notifications.json');
 // [WAVE1-D] Team seats storage (Power Seller workspaces: owner -> members).
 const teamPath = path.join(dataDir, 'team.json');
 // [METERING] Per-user monthly AI generation counts ({ billingEmail: { "YYYY-MM": n } }).
 const usagePath = path.join(dataDir, 'usage.json');
-const uploadTempDir = path.join(dataDir, 'uploads');
+let uploadTempDir = path.join(dataDir, 'uploads');
 if (!fs.existsSync(uploadTempDir)) {
   fs.mkdirSync(uploadTempDir, { recursive: true });
 }
@@ -78,8 +79,8 @@ loadEnv();
 function runDiagnostics() {
   const versionParts = process.versions.node.split('.');
   const majorVersion = parseInt(versionParts[0], 10);
-  if (majorVersion < 18) {
-    throw new Error(`Node.js version is ${process.versions.node}. Minimum required version is 18.0.0.`);
+  if (majorVersion < 22) {
+    throw new Error(`Node.js version is ${process.versions.node}. Minimum required version is 22.0.0.`);
   }
 
   // Verify write permission on working directory by attempting to write a tiny test file
@@ -99,17 +100,21 @@ module.exports = {
   dataDir, // [HARDENING]
   scratchDir, // [HARDENING]
   billingDbPath, // [HARDENING]
-  tempPath,
+  get tempPath() { return sellerScope.storePath(tempPath, [path.basename(tempPath)]); },
+  set tempPath(value) { tempPath = value; },
   recoveryPath,
   logPath,
-  historyPath,
+  get historyPath() { return sellerScope.storePath(historyPath, [path.basename(historyPath)]); },
+  set historyPath(value) { historyPath = value; },
   dlqPath,
   // [WAVE1-A]
-  templatesPath,
+  get templatesPath() { return sellerScope.storePath(templatesPath, [path.basename(templatesPath)]); },
+  set templatesPath(value) { templatesPath = value; },
   notificationsPath, // [WAVE1-B]
   teamPath, // [WAVE1-D]
   usagePath, // [METERING]
-  uploadTempDir,
+  get uploadTempDir() { return sellerScope.storePath(uploadTempDir, [path.basename(uploadTempDir)]); },
+  set uploadTempDir(value) { uploadTempDir = value; },
   runDiagnostics,
   /** @returns {string|undefined} */
   getGEMINI_API_KEY: () => process.env.GEMINI_API_KEY,
@@ -120,7 +125,7 @@ module.exports = {
   /** @returns {string|undefined} */
   getEBAY_CLIENT_SECRET: () => process.env.EBAY_CLIENT_SECRET,
   /** @returns {string|undefined} */
-  getEBAY_REFRESH_TOKEN: () => process.env.EBAY_REFRESH_TOKEN,
+  getEBAY_REFRESH_TOKEN: () => sellerScope.isHosted() ? sellerScope.readRefreshToken() : process.env.EBAY_REFRESH_TOKEN,
   /** @returns {string|undefined} */
   getEBAY_RUNAME: () => process.env.EBAY_RUNAME,
   /** @returns {string} */

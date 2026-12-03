@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Listing Studio · ListAI Pro</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#workbench">Skip to workspace</a>
+  <header class="site-header">
+    <a class="wordmark" href="/" aria-label="ListAI Pro dashboard"><span class="mark" aria-hidden="true">LP</span> LISTAI<span class="submark">PRO</span></a>
+    <a class="back" href="/">Dashboard <span aria-hidden="true">→</span></a>
+  </header>
+  <main id="workbench" class="shell">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="spark" aria-hidden="true"></span> SELLER WORKSPACE <span class="eyebrow-slash">/</span> 01</p>
+        <h1 id="page-title">Listing<br><em>Studio.</em></h1>
+        <p class="lede">One listing, many storefronts. Check the details, prepare your copy, and hand it off with confidence.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <svg viewBox="0 0 430 270" fill="none">
+          <defs>
+            <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#e5ff68" opacity=".32"/></pattern>
+            <radialGradient id="halo"><stop stop-color="#e5ff68" stop-opacity=".24"/><stop offset="1" stop-color="#e5ff68" stop-opacity="0"/></radialGradient>
+          </defs>
+          <rect width="430" height="270" fill="url(#dots)"/>
+          <ellipse cx="207" cy="132" rx="184" ry="124" fill="url(#halo)"/>
+          <ellipse cx="211" cy="136" rx="170" ry="68" transform="rotate(-19 211 136)" stroke="#e5ff68" stroke-opacity=".2"/>
+          <ellipse cx="211" cy="136" rx="170" ry="68" transform="rotate(20 211 136)" stroke="#e5ff68" stroke-opacity=".2"/>
+          <circle cx="75" cy="154" r="5" fill="#e5ff68"/><circle cx="364" cy="113" r="4" fill="#c0abff"/>
+          <rect x="159" y="49" width="133" height="168" rx="16" transform="rotate(12 159 49)" fill="#20251b" stroke="#e5ff68" stroke-opacity=".36"/>
+          <g transform="rotate(-10 201 136)">
+            <rect x="135" y="51" width="133" height="168" rx="16" fill="#1c2118" stroke="#e5ff68"/>
+            <rect x="149" y="65" width="105" height="92" rx="9" fill="#e5ff68"/>
+            <path d="M170 132L188 112L201 124L223 96L241 132H170Z" fill="#5e6c30"/>
+            <circle cx="181" cy="98" r="7" fill="#232d12"/>
+            <path d="M151 173H247M151 187H217" stroke="#e5ff68" stroke-width="3" stroke-linecap="round" opacity=".55"/>
+            <path d="M151 201H182" stroke="#c0abff" stroke-width="3" stroke-linecap="round"/>
+          </g>
+          <path d="M311 174h34m-17-17v34M105 79h18m-9-9v18" stroke="#e5ff68" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </section>
+
+    <div class="workspace-line"><span>THE WORKBENCH</span><span>REVIEW → PREPARE → COPY</span></div>
+    <div class="workspace">
+      <section class="panel catalog" aria-labelledby="catalog-title">
+        <header class="panel-heading">
+          <div><p class="step">01 / CATALOG</p><h2 id="catalog-title">Your listings</h2></div>
+          <span id="catalog-count" class="count" aria-label="Listing count">…</span>
+        </header>
+        <div class="controls">
+          <label class="field"><span>Search</span><input id="search" type="search" placeholder="Title or SKU" autocomplete="off"></label>
+          <label class="field"><span>Status</span><select id="status-filter"><option value="">All statuses</option></select></label>
+        </div>
+        <p id="catalog-message" class="state" role="status">Fetching your catalog…</p>
+        <div id="catalog-actions" class="state-actions" hidden>
+          <button id="retry" class="button secondary" type="button" hidden>Try again</button>
+          <a id="signin" class="button secondary" href="/api/auth/google/login" hidden>Sign in with Google</a>
+          <a id="new-listing" class="button secondary" href="/" hidden>Open dashboard</a>
+        </div>
+        <ul id="listing-list" class="listing-list" aria-label="Listings"></ul>
+        <button id="show-more" class="button secondary load-more" type="button" hidden>Show more listings</button>
+      </section>
+
+      <section class="panel detail" aria-labelledby="export-title">
+        <header class="panel-heading"><div><p class="step">02 / HANDOFF</p><h2 id="export-title">Prepare your export</h2></div><span class="no-publish">Manual handoff</span></header>
+        <div id="detail-empty" class="empty-detail">
+          <span class="empty-icon" aria-hidden="true">→</span>
+          <p>Select a listing to check its essentials and build marketplace-ready copy.</p>
+        </div>
+        <div id="detail-content" hidden>
+          <div class="selected">
+            <div id="selected-image" class="selected-image" aria-hidden="true"></div>
+            <div class="selected-copy"><p id="selected-sku" class="step"></p><h3 id="selected-title"></h3><p id="selected-price" class="selected-price"></p></div>
+          </div>
+          <div class="readiness">
+            <h3>Before you copy</h3>
+            <ul id="checks"></ul>
+            <p id="photo-note" class="photo-note" hidden>Photos aren’t transferred by the clipboard. Upload the originals separately.</p>
+          </div>
+          <form id="export-form" class="export-form">
+            <label class="field"><span>Marketplace</span><select id="marketplace" name="marketplace">
+              <option value="mercari">Mercari</option><option value="poshmark">Poshmark</option><option value="depop">Depop</option><option value="grailed">Grailed</option><option value="facebook">Facebook Marketplace</option><option value="whatnot">Whatnot</option>
+            </select></label>
+            <button id="prepare" class="button primary" type="submit">Prepare export <span aria-hidden="true">→</span></button>
+          </form>
+          <p id="export-message" class="state" role="status" hidden></p>
+          <section id="export-output" class="output" aria-labelledby="output-title" hidden>
+            <div class="output-head">
+              <div><p class="step">03 / COPY</p><h3 id="output-title" tabindex="-1">Export preview</h3></div>
+              <button id="copy-all" class="button secondary" type="button">Copy listing</button>
+            </div>
+            <dl id="export-fields"></dl>
+            <p id="export-images" class="photo-note"></p>
+          </section>
+        </div>
+      </section>
+    </div>
+    <footer class="footer"><span>LISTAI PRO / LISTING STUDIO</span><span>Nothing is posted from this screen.</span></footer>
+  </main>
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

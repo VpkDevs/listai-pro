@@ -1,34 +1,36 @@
-name: Deploy Pipeline
+name: Container Validation
 
 on:
   push:
-    branches: [ master ]
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
-    name: Build & Test Check
+    name: Build and smoke-test container
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: '20'
-
-      - name: Install dependencies
-        run: npm install
-
-      - name: Run test suite
-        run: npm test
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Verify Docker Build
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: false
-          tags: ebay-lister-pro:latest
+          persist-credentials: false
+      - name: Build container
+        run: docker build -t listai-pro:ci .
+      - name: Verify non-root startup and health over the published port
+        run: |
+          set -euo pipefail
+          docker run -d --name listai-pro-ci -p 127.0.0.1::45900 listai-pro:ci
+          trap 'docker logs listai-pro-ci; docker rm -f listai-pro-ci' EXIT
+          test "$(docker exec listai-pro-ci id -u)" != 0
+          url="http://$(docker port listai-pro-ci 45900/tcp)"
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 "$url/health" \
+            | node -e 'let b="";process.stdin.on("data",s=>b+=s);process.stdin.on("end",()=>{if(JSON.parse(b).status!=="ok")process.exitCode=1})'
+          curl -fsS --max-time 3 "$url/health/live" >/dev/null

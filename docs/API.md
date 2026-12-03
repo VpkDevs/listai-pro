@@ -40,7 +40,7 @@ Enforcement, precisely:
   real port/host) — without it, routes that rely on the global gate alone
   are unauthenticated. See `docs/founder/RUNBOOK.md`.
 
-Open routes (no identity): `/health`, `/api/status`, `/api/metrics`,
+Open routes (no identity): `/health`, `/health/live`, `/api/status`, `/api/metrics`,
 `/api/auth/google/login`, `/api/auth/google/callback`, `/api/billing/webhook`
 (Stripe-signature verified instead), and the static pages.
 
@@ -91,7 +91,16 @@ for the history. First-run local setup should use `node bootstrap.js`,
 which writes `.env` directly.
 
 ### `GET /health`
-Rich health report: `{ status, timestamp, version, details: { storage, system, ... } }`.
+Readiness probe. Returns HTTP 200 with `{ status: "ok", timestamp, version }` if
+the application's configured state directories can be written, or HTTP 503
+with `status: "unavailable"` otherwise. No host, credential or filesystem
+details are returned. Briefly cached inside the process to avoid hammering
+storage; response caching is disabled. No vendor APIs are called.
+
+### `GET /health/live`
+
+Liveness probe. Returns HTTP 200 with the same minimal schema when the
+process can serve HTTP, independent of storage state. Both probes support HEAD.
 
 ---
 

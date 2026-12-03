@@ -1043,7 +1043,7 @@ test('Web Server /api/status and /api/logs endpoints', async (t) => {
     const healthData = await healthRes.json();
     assert.strictEqual(healthData.status, "ok");
     assert.ok(healthData.timestamp);
-    assert.strictEqual(healthData.version, "1.0.0");
+    assert.strictEqual(healthData.version, require('./package.json').version);
 
     const statusRes = await fetch(`http://127.0.0.1:${testPort}/api/status`);
     assert.strictEqual(statusRes.status, 200);
@@ -1846,22 +1846,60 @@ test('Hardening and NFR Verification tests', async (t) => {
     }
   });
 
-  await t.test('Detailed diagnostics health check', async () => {
-    const testPort = 45940;
-    const server = webServer.startWebGuiServer(testPort);
-
+  await t.test('Public health probes are non-sensitive, no-store, and support HEAD', async () => {
+    const server = webServer.startWebGuiServer(0);
     try {
-      const res = await originalFetch(`http://127.0.0.1:${testPort}/health`);
-      assert.strictEqual(res.status, 200);
-      const data = await res.json();
-      assert.strictEqual(data.status, "ok");
-      assert.ok(data.timestamp);
-      assert.ok(data.details);
-      assert.ok(data.details.storage);
-      assert.ok(data.details.system);
-      assert.ok(data.details.circuitBreakers);
-      assert.strictEqual(data.details.storage.scratch.status, "OK");
-      assert.strictEqual(data.details.storage.uploads.status, "OK");
+      if (!server.listening) await new Promise((resolve, reject) => {
+        server.once('listening', resolve);
+        server.once('error', reject);
+      });
+      const base = `http://127.0.0.1:${server.address().port}`;
+      for (const endpoint of ['/health', '/health/live']) {
+        const res = await originalFetch(base + endpoint);
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.headers.get('cache-control'), 'no-store');
+        const data = await res.json();
+        assert.deepStrictEqual(Object.keys(data).sort(), ['status', 'timestamp', 'version']);
+        assert.strictEqual(data.status, 'ok');
+        assert.ok(Number.isFinite(Date.parse(data.timestamp)));
+
+        const head = await originalFetch(base + endpoint, { method: 'HEAD' });
+        assert.strictEqual(head.status, 200);
+        assert.strictEqual(await head.text(), '');
+      }
+      const wrongMethod = await originalFetch(base + '/health', { method: 'POST' });
+      assert.strictEqual(wrongMethod.status, 405);
+      assert.strictEqual(wrongMethod.headers.get('allow'), 'GET, HEAD');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  await t.test('Missing state returns readiness 503 without failing liveness', async () => {
+    const dataDir = config.dataDir;
+    let server;
+    try {
+      config.dataDir = path.join(testDir, 'nonexistent-readiness-storage');
+      server = webServer.startWebGuiServer(0);
+    } finally {
+      config.dataDir = dataDir;
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('listening', resolve);
+        server.once('error', reject);
+      });
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const checks = await Promise.all(Array.from({ length: 6 }, () => originalFetch(base + '/health')));
+      for (const result of checks) {
+        assert.strictEqual(result.status, 503);
+        const data = await result.json();
+        assert.strictEqual(data.status, 'unavailable');
+        assert.deepStrictEqual(Object.keys(data).sort(), ['status', 'timestamp', 'version']);
+      }
+      const live = await originalFetch(base + '/health/live');
+      assert.strictEqual(live.status, 200);
+      await live.text();
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

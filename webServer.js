@@ -6,7 +6,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const { createReadinessProbe, writeHealth } = require('./lib/health');
 const { exec } = require('child_process');
 const config = require('./config');
 const utils = require('./utils');
@@ -163,6 +163,7 @@ async function runInventoryCrossSync() {
   }
 }
 
+const sellerScope = require('./lib/sellerScope');
 const crypto = require('crypto');
 const emailModule = require('./email');
 
@@ -1378,11 +1379,12 @@ function isAllowedOrigin(origin) {
  * @returns {object}
  */
 function parseCookies(cookieHeader) {
-  const list = {};
+  const list = Object.create(null);
   if (!cookieHeader) return list;
   cookieHeader.split(';').forEach(cookie => {
     const parts = cookie.split('=');
-    list[parts.shift().trim()] = decodeURI(parts.join('='));
+    const key = parts.shift().trim();
+    try { list[key] = decodeURI(parts.join('=')); } catch { /* ignore malformed cookies */ }
   });
   return list;
 }
@@ -1420,7 +1422,7 @@ function resolveAuthenticatedUser(req) {
   // is no shipped default key, so a bare header (or no header) never
   // authenticates as the premium operator.
   const configuredApiKey = config.getAPI_KEY();
-  const apiKey = req.headers['x-lister-api-key'] || (new URL(req.url, 'http://localhost')).searchParams.get('apiKey');
+  const apiKey = req.headers['x-lister-api-key'] || (!sellerScope.isHosted() && new URL(req.url, 'http://localhost').searchParams.get('apiKey'));
   if (configuredApiKey && apiKey && apiKey === configuredApiKey) {
     return { email: EXTENSION_OPERATOR_EMAIL, role: "API_USER", isPremium: true };
   }
@@ -1671,89 +1673,23 @@ function readRequestBody(req, maxBytes = 1024 * 1024) {
 }
 
 /**
- * Runs detailed system diagnostics and returns a health report.
- * @returns {Promise<object>}
- */
-async function runDiagnosticsHealth() {
-  const reports = {};
-  
-  const checkFolderWritable = (dir) => {
-    try {
-      const testFile = path.join(dir, `.health-check-${Date.now()}`);
-      fs.writeFileSync(testFile, 'ok', 'utf8');
-      fs.unlinkSync(testFile);
-      return { status: "OK" };
-    } catch (e) {
-      return { status: "ERROR", message: e.message };
-    }
-  };
-
-  reports.storage = {
-    scratch: checkFolderWritable(config.scratchDir),
-    uploads: checkFolderWritable(config.uploadTempDir),
-    data: checkFolderWritable(path.join(process.cwd(), 'data'))
-  };
-
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const memoryUsage = process.memoryUsage();
-  const cpus = os.cpus();
-  reports.system = {
-    freeMemoryPercentage: ((freeMem / totalMem) * 100).toFixed(2) + "%",
-    heapUsedMB: (memoryUsage.heapUsed / 1024 / 1024).toFixed(2),
-    heapTotalMB: (memoryUsage.heapTotal / 1024 / 1024).toFixed(2),
-    rssMB: (memoryUsage.rss / 1024 / 1024).toFixed(2),
-    cpuCores: cpus.length,
-    cpuModel: cpus[0]?.model || "unknown",
-    loadAvg: os.loadavg(),
-    uptimeSeconds: process.uptime().toFixed(0)
-  };
-
-  const cbStatus = ebayClient.getCircuitBreakerStatus();
-  reports.circuitBreakers = cbStatus.domains || {};
-
-  const checkDbIntegrity = (filePath) => {
-    try {
-      const lockExists = fs.existsSync(`${filePath}.lock`);
-      return { status: lockExists ? "LOCKED" : "OK", locked: lockExists };
-    } catch (e) {
-      return { status: "ERROR", message: e.message };
-    }
-  };
-  reports.databases = {
-    history: checkDbIntegrity(config.historyPath),
-    pendingSyncs: checkDbIntegrity(config.pendingSyncsPath)
-  };
-
-  const isHealthy = reports.storage.scratch.status === "OK" &&
-                    reports.storage.uploads.status === "OK" &&
-                    reports.storage.data.status === "OK";
-                    
-  return {
-    status: isHealthy ? 'ok' : 'degraded',
-    timestamp: new Date().toISOString(),
-    version: '1.0.0',
-    details: reports
-  };
-}
-
-/**
  * Starts the local loopback web server for the eBay Personal Lister dashboard.
  * @param {number} [port=45900] - Server listen port.
  * @returns {http.Server} The running http.Server instance.
  */
-function startWebGuiServer(port = 45900) {
+function startWebGuiServer(port = 45900, { host = '127.0.0.1', openBrowser = false } = {}) {
   const activeSockets = new Set();
+  const readiness = createReadinessProbe([config.dataDir, config.scratchDir, config.uploadTempDir]);
 
   const server = http.createServer((req, res) => {
     const traceId = crypto.randomBytes(8).toString('hex');
-    utils.asyncLocalStorage.run({ traceId }, async () => {
+    utils.asyncLocalStorage.run({ traceId }, () => sellerScope.contexts.run({}, async () => {
       activeRequests++;
       const decrementRequests = () => {
         activeRequests--;
       };
-      res.on('finish', decrementRequests);
-      res.on('close', decrementRequests);
+      // close fires for both completed and aborted responses.
+      res.once('close', decrementRequests);
 
       try {
         const startTime = Date.now();
@@ -1762,7 +1698,7 @@ function startWebGuiServer(port = 45900) {
 
         // Host header validation
         const host = req.headers.host || '';
-        const isCloudEnv = !!(process.env.RAILWAY_STATIC_URL || process.env.NODE_ENV === 'production' || process.env.ALLOW_EXTERNAL_HOSTS === 'true');
+        const isCloudEnv = sellerScope.isHosted();
         if (!isCloudEnv && host) {
           const hostClean = host.split(':')[0].toLowerCase();
           if (hostClean !== 'localhost' && hostClean !== '127.0.0.1') {
@@ -1887,13 +1823,15 @@ function startWebGuiServer(port = 45900) {
     // Authentication Check Middleware
     const openPaths = [
       '/', '/index.html',
+      '/studio', '/studio.css', '/studio.js',
       '/landing', '/landing.html',
       '/privacy', '/privacy.html',
       '/terms', '/terms.html',
       '/faq', '/faq.html',
       '/press', '/press.html',
-      '/health',
+      '/health', '/health/live',
       '/api/status',
+      '/api/auth/session',
       '/api/metrics',
       '/api/auth/google/login',
       '/api/auth/google/callback',
@@ -1904,7 +1842,9 @@ function startWebGuiServer(port = 45900) {
     const isAssetRoute = parsedUrl.pathname.endsWith('.js') || parsedUrl.pathname.endsWith('.css') || parsedUrl.pathname.endsWith('.png') || parsedUrl.pathname.endsWith('.jpg') || parsedUrl.pathname.endsWith('.jpeg') || parsedUrl.pathname.endsWith('.webp');
     
     const user = getAuthenticatedUser(req);
-    const isAuthRequired = config.getGOOGLE_CLIENT_ID() && !openPaths.includes(parsedUrl.pathname) && !isAssetRoute;
+    const isUpload = parsedUrl.pathname.startsWith('/uploads/');
+    const isAuthRequired = !openPaths.includes(parsedUrl.pathname) &&
+      ((isCloudEnv && (isApiRoute || isUpload)) || (config.getGOOGLE_CLIENT_ID() && !isAssetRoute));
     
     if (isAuthRequired && !user) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -1912,6 +1852,19 @@ function startWebGuiServer(port = 45900) {
       return;
     }
     
+    if (isCloudEnv && user && !user.sellerSubject && (isApiRoute || isUpload) && !openPaths.includes(parsedUrl.pathname)) {
+      res.writeHead(403); res.end('Use a seller session in the hosted preview.'); return;
+    }
+    if (isCloudEnv && isApiRoute && !sellerScope.isPreviewRoute(parsedUrl.pathname, req.method)) {
+      res.writeHead(403, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'HOSTED_PREVIEW_DISABLED', message: 'This feature is not available in the hosted preview.' }));
+      return;
+    }
+    if (isCloudEnv && user?.sellerSubject) {
+      sellerScope.contexts.getStore().root = sellerScope.accountRoot(config.dataDir, user.sellerSubject);
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
+
     // Serve Press Page
     if (req.method === 'GET' && (parsedUrl.pathname === '/press' || parsedUrl.pathname === '/press.html')) {
       const pressPath = path.join(__dirname, 'public', 'press.html');
@@ -2023,6 +1976,20 @@ function startWebGuiServer(port = 45900) {
       return;
     }
 
+    // The Studio shell is public like the dashboard; its records are not.
+    const studioAssets = {
+      '/studio': ['studio.html', 'text/html; charset=utf-8'],
+      '/studio.css': ['studio.css', 'text/css; charset=utf-8'],
+      '/studio.js': ['studio.js', 'text/javascript; charset=utf-8']
+    };
+    if ((req.method === 'GET' || req.method === 'HEAD') && Object.hasOwn(studioAssets, parsedUrl.pathname)) {
+      const [file, type] = studioAssets[parsedUrl.pathname];
+      const body = fs.readFileSync(path.join(__dirname, 'public', file));
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
     // Serve Dashboard HTML
     if (req.method === 'GET' && (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html')) {
       const htmlPath = path.join(__dirname, 'public', 'index.html');
@@ -2069,14 +2036,33 @@ function startWebGuiServer(port = 45900) {
       }
       
       const scopes = encodeURIComponent("https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account");
-      const ebayAuthUrl = `https://auth.ebay.com/oauth2/authorize?client_id=${clientId}&redirect_uri=${ruName}&response_type=code&scope=${scopes}`;
-      res.writeHead(302, { 'Location': ebayAuthUrl });
+      const ebayAuthUrl = new URL(`https://auth.ebay.com/oauth2/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(ruName)}&response_type=code&scope=${scopes}`);
+      if (isCloudEnv) {
+        try { sellerScope.encryptionKey(); }
+        catch { res.writeHead(503); res.end('Seller eBay connections are not configured.'); return; }
+        const sessionId = parseCookies(req.headers.cookie).sessionId;
+        if (!activeSessions.has(sessionId)) {
+          res.writeHead(403); res.end('Sign in with Google to connect your eBay account.'); return;
+        }
+        const state = crypto.randomBytes(32).toString('hex');
+        activeSessions.get(sessionId).ebayOAuth = { state, expiresAt: Date.now() + 10 * 60 * 1000 };
+        ebayAuthUrl.searchParams.set('state', state);
+      }
+      res.writeHead(302, { 'Location': ebayAuthUrl.href, 'Cache-Control': 'no-store' });
       res.end();
       return;
     }
 
     // API: eBay OAuth Callback
     if (req.method === 'GET' && parsedUrl.pathname === '/api/auth/ebay/callback') {
+      if (isCloudEnv) {
+        const session = activeSessions.get(parseCookies(req.headers.cookie).sessionId);
+        const expected = session?.ebayOAuth;
+        if (!expected || expected.expiresAt <= Date.now() || expected.state !== parsedUrl.searchParams.get('state')) {
+          res.writeHead(400); res.end('Invalid or expired eBay connection request. Reconnect from the dashboard.'); return;
+        }
+        delete session.ebayOAuth;
+      }
       const code = parsedUrl.searchParams.get('code');
       if (!code) {
         res.writeHead(302, { 'Location': '/?error=ebay_code_missing' });
@@ -2108,12 +2094,19 @@ function startWebGuiServer(port = 45900) {
         
         const tokenData = await tokenRes.json();
         if (!tokenRes.ok) {
-          throw new Error(`eBay token exchange failed: ${JSON.stringify(tokenData)}`);
+          throw new Error(`eBay token exchange failed (HTTP ${tokenRes.status}).`);
         }
         
         const newRefreshToken = tokenData.refresh_token;
         const newAccessToken = tokenData.access_token;
         
+        if (!newAccessToken || !newRefreshToken) throw new Error('Incomplete eBay token response.');
+        if (isCloudEnv) {
+          sellerScope.saveRefreshToken(newRefreshToken);
+          res.writeHead(302, { 'Location': '/?ebay_auth=success', 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
         ebayClient.setAccessToken(newAccessToken);
         process.env.EBAY_REFRESH_TOKEN = newRefreshToken;
         
@@ -2137,6 +2130,13 @@ function startWebGuiServer(port = 45900) {
         res.writeHead(500, { 'Content-Type': 'text/plain' });
         res.end(`eBay Authentication Error: ${err.message}`);
       }
+      return;
+    }
+
+    if (isCloudEnv && req.method === 'DELETE' && parsedUrl.pathname === '/api/auth/ebay/connection') {
+      sellerScope.removeConnection();
+      res.writeHead(204);
+      res.end();
       return;
     }
 
@@ -2279,6 +2279,7 @@ function startWebGuiServer(port = 45900) {
               ...finalListing,
               imageUrls: payload.imageUrls || []
             };
+            if (isCloudEnv) listingDetails.imageUrls = hostedDraftImages(listingDetails.imageUrls);
             const history = utils.readJsonFileSecure(config.historyPath, []);
             const existingIndex = history.findIndex(item => item.sku === sku);
             if (existingIndex !== -1) {
@@ -2317,14 +2318,27 @@ function startWebGuiServer(port = 45900) {
         return;
       }
       
-      const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${redirectUri}&response_type=code&scope=openid%20email%20profile`;
-      res.writeHead(302, { 'Location': googleAuthUrl });
+      const googleAuthUrl = new URL(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${redirectUri}&response_type=code&scope=openid%20email%20profile`);
+      const headers = { 'Cache-Control': 'no-store' };
+      if (isCloudEnv) {
+        const state = crypto.randomBytes(32).toString('hex');
+        googleAuthUrl.searchParams.set('state', state);
+        headers['Set-Cookie'] = `loginState=${state}; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=600`;
+      }
+      res.writeHead(302, { ...headers, 'Location': googleAuthUrl.href });
       res.end();
       return;
     }
 
     // API: Google OAuth Callback
     if (req.method === 'GET' && parsedUrl.pathname === '/api/auth/google/callback') {
+      if (isCloudEnv) {
+        const state = parsedUrl.searchParams.get('state');
+        if (!state || !/^[a-f0-9]{64}$/.test(state) || parseCookies(req.headers.cookie).loginState !== state) {
+          res.writeHead(400); res.end('Invalid Google sign-in request. Sign in again.'); return;
+        }
+        res.setHeader('Set-Cookie', 'loginState=; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+      }
       const code = parsedUrl.searchParams.get('code');
       if (!code) {
         res.writeHead(302, { 'Location': '/?error=code_missing' });
@@ -2365,13 +2379,18 @@ function startWebGuiServer(port = 45900) {
           throw new Error(`Google userinfo failed: ${JSON.stringify(userInfo)}`);
         }
         
-        const email = userInfo.email;
+        if (isCloudEnv && (userInfo.email_verified !== true || typeof userInfo.email !== 'string' || !userInfo.email.trim() || typeof userInfo.sub !== 'string' || !userInfo.sub)) {
+          res.writeHead(403);
+          res.end('Google did not provide a verified email address.');
+          return;
+        }
+        const email = isCloudEnv ? userInfo.email.trim().toLowerCase() : userInfo.email;
         const billingDbPath = config.billingDbPath;
         const billingHistory = utils.readJsonFileSecure(billingDbPath, {});
         const isPremium = !!(billingHistory[email] && billingHistory[email].premium);
         
         const sessionId = crypto.randomBytes(32).toString('hex');
-        const userObj = { email, name: userInfo.name, picture: userInfo.picture, isPremium };
+        const userObj = { email, name: userInfo.name, picture: userInfo.picture, isPremium, ...(isCloudEnv ? { sellerSubject: userInfo.sub } : {}) };
         activeSessions.set(sessionId, { user: userObj, expiresAt: Date.now() + 86400000 });
 
         // [ATLAS-R4] Welcome-email trigger: first time we have ever seen
@@ -2383,7 +2402,10 @@ function startWebGuiServer(port = 45900) {
         }
         
         res.writeHead(302, {
-          'Set-Cookie': `sessionId=${sessionId}; Path=/; HttpOnly; SameSite=Lax`,
+          'Set-Cookie': isCloudEnv ? [
+            'loginState=; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+            `sessionId=${sessionId}; Path=/; HttpOnly; Secure; SameSite=Lax`
+          ] : `sessionId=${sessionId}; Path=/; HttpOnly; SameSite=Lax`,
           'Location': '/'
         });
         res.end();
@@ -2514,8 +2536,9 @@ function startWebGuiServer(port = 45900) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ 
         authenticated: !!user, 
-        user: user || null,
-        googleLoginEnabled: !!config.getGOOGLE_CLIENT_ID()
+        user: user ? { email: user.email, name: user.name, picture: user.picture, isPremium: user.isPremium } : null,
+        googleLoginEnabled: !!config.getGOOGLE_CLIENT_ID(),
+        hostedPreview: isCloudEnv
       }));
       return;
     }
@@ -3343,7 +3366,7 @@ function startWebGuiServer(port = 45900) {
             platform, 
             sku, 
             copyPaste: exportData,
-            images: item.imageUrls || details.imageUrls || [] 
+            images: [details.imageUrls, item.imageUrls].find(value => Array.isArray(value) && value.length) || []
           }));
         } catch (e) {
           res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -3407,9 +3430,9 @@ function startWebGuiServer(port = 45900) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         listings: data,
-        shopifyShopName: config.getSHOPIFY_SHOP_NAME() || null,
-        woocommerceUrl: config.getWOOCOMMERCE_URL() || null,
-        etsyShopId: config.getETSY_SHOP_ID() || null
+        shopifyShopName: isCloudEnv ? null : config.getSHOPIFY_SHOP_NAME() || null,
+        woocommerceUrl: isCloudEnv ? null : config.getWOOCOMMERCE_URL() || null,
+        etsyShopId: isCloudEnv ? null : config.getETSY_SHOP_ID() || null
       }));
       return;
     }
@@ -3855,21 +3878,27 @@ function startWebGuiServer(port = 45900) {
       return;
     }
 
-    // API: Health check
-    if (req.method === 'GET' && parsedUrl.pathname === '/health') {
-      try {
-        const report = await runDiagnosticsHealth();
-        res.writeHead(report.status === 'ok' ? 200 : 500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(report));
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'error', message: err.message }));
+    // Keep public probes independent of external APIs and avoid leaking host details.
+    if (['/health', '/health/live'].includes(parsedUrl.pathname)) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' });
+        res.end();
+        return;
       }
+      const ok = parsedUrl.pathname === '/health/live' || (!isShuttingDown && await readiness());
+      writeHealth(res, req.method, ok);
       return;
     }
 
     // API: Get Status
     if (req.method === 'GET' && parsedUrl.pathname === '/api/status') {
+      if (isCloudEnv) {
+        let ebayAuthenticated = false;
+        try { ebayAuthenticated = Boolean(user && sellerScope.readRefreshToken()); } catch {}
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ status: 'CONNECTED', ebayAuthenticated, hostedPreview: true }));
+        return;
+      }
       const circuitBreaker = ebayClient.getCircuitBreakerStatus();
       const diagnosticsOk = (() => {
         try {
@@ -4534,7 +4563,10 @@ function startWebGuiServer(port = 45900) {
     // Serve local uploads statically (for image previews)
     if (req.method === 'GET' && parsedUrl.pathname.startsWith('/uploads/')) {
       const relativePath = parsedUrl.pathname.substring(9); // strip '/uploads/'
-      const safePath = path.join(config.uploadTempDir, relativePath);
+      const safePath = isCloudEnv
+        ? sellerScope.uploadPath(config.uploadTempDir, parsedUrl.pathname)
+        : path.join(config.uploadTempDir, relativePath);
+      if (!safePath) { res.writeHead(404); res.end('Not found'); return; }
       try {
         const resolved = utils.safeResolvePath(safePath);
         if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
@@ -4728,7 +4760,7 @@ function startWebGuiServer(port = 45900) {
               return;
             }
             utils.verifyImageFile(inputSource);
-          } else if (/^https?:\/\//i.test(image)) {
+          } else if (!isCloudEnv && /^https?:\/\//i.test(image)) {
             utils.validateRemoteImageUrl(image);
             const imageDownloader = require('./lib/imageDownloader');
             inputSource = await imageDownloader.downloadAndCacheImage(image);
@@ -4744,7 +4776,7 @@ function startWebGuiServer(port = 45900) {
           const localUrl = `/uploads/processed/${path.basename(result.outputPath)}`;
           let uploadedUrl = null;
           try {
-            uploadedUrl = await uploadImage(result.outputPath);
+            if (!isCloudEnv) uploadedUrl = await uploadImage(result.outputPath);
           } catch (uploadErr) {
             utils.logAudit("WARN", `External upload failed after spruce; local URL available: ${uploadErr.message}`);
           }
@@ -4866,6 +4898,9 @@ function startWebGuiServer(port = 45900) {
           for (let i = 0; i < payload.images.length; i++) {
             let materialized;
             try {
+              if (isCloudEnv && typeof payload.images[i] === 'string' && /^https?:/i.test(payload.images[i])) {
+                throw new Error('Remote image imports are disabled in the hosted preview.');
+              }
               materialized = await materializeImageReference(payload.images[i], i);
             } catch (imgErr) {
               tempPaths.forEach(p => { try { fs.unlinkSync(p); } catch (e) {} });
@@ -4889,10 +4924,10 @@ function startWebGuiServer(port = 45900) {
               { persona: payload.persona, template: payload.template, apiKey: route.apiKey || undefined }
             );
           } catch (genErr) {
+            tempPaths.forEach(p => { try { fs.unlinkSync(p); } catch {} });
             // [BYOK] A failed call on the user's own key: plain-language
             // key error, no house-key fallback, nothing counted.
             if (route.usingOwnKey) {
-              tempPaths.forEach(p => { try { fs.unlinkSync(p); } catch (e) {} });
               refuseUserKeyFailure(res, genErr, user && user.email);
               return;
             }
@@ -4901,20 +4936,20 @@ function startWebGuiServer(port = 45900) {
           // [METERING] Count only completed generations the route marks
           // countable — a generation that throws above never reaches this
           // line, and overflow (own-key) generations never count.
-          if (route.countGeneration) recordGeneration(user.email);
-
           const categorySuggestions = await ebayClient.getCategorySuggestions(listing.title);
-          const imageUrls = await uploadImagesConcurrently(tempPaths, 2);
+          const imageUrls = isCloudEnv
+            ? tempPaths.map(p => `/uploads/${path.basename(p)}`)
+            : await uploadImagesConcurrently(tempPaths, 2);
 
-          tempPaths.forEach(p => {
+          if (!isCloudEnv) tempPaths.forEach(p => {
             try { fs.unlinkSync(p); } catch (e) {}
           });
 
           let stockPhotos = [];
-          if (upcData && Array.isArray(upcData.stockImageUrls)) {
+          if (!isCloudEnv && upcData && Array.isArray(upcData.stockImageUrls)) {
             stockPhotos = upcData.stockImageUrls;
           }
-          if (stockPhotos.length === 0) {
+          if (!isCloudEnv && stockPhotos.length === 0) {
             stockPhotos = await ebayClient.searchCatalogStockPhotos(listing.title);
           }
 
@@ -4923,6 +4958,7 @@ function startWebGuiServer(port = 45900) {
             delete listing.compsPriceInfo; // Clean it up before responding
           }
 
+          if (route.countGeneration) recordGeneration(user.email);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ listing, imageUrls, categorySuggestions, comps, stockPhotos }));
         } catch (e) {
@@ -5345,11 +5381,16 @@ function startWebGuiServer(port = 45900) {
           let sku = payload.sku;
           if (!sku) {
             const skuPrefix = config.getSKU_PREFIX();
-            sku = `${skuPrefix}SKU-${Date.now()}`;
+            sku = `${skuPrefix}SKU-${isCloudEnv ? crypto.randomUUID() : Date.now()}`;
           }
 
           // Establish persistent listing image directory under data/uploads/listings/<SKU>/
-          const skuClean = sku.replace(/[^a-zA-Z0-9-]/g, '_');
+          if (isCloudEnv && (typeof sku !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(sku))) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Use 1–120 letters, digits, dashes, or underscores for the SKU.' }));
+            return;
+          }
+          const skuClean = sku.replace(/[^a-zA-Z0-9_-]/g, '_');
           const persistentDir = path.join(config.uploadTempDir, 'listings', skuClean);
           if (!fs.existsSync(persistentDir)) {
             fs.mkdirSync(persistentDir, { recursive: true });
@@ -5358,8 +5399,14 @@ function startWebGuiServer(port = 45900) {
           // Download and optimize external/stock images, moving local ones to persistent directory
           const finalImageUrls = [];
           if (imageUrls && Array.isArray(imageUrls)) {
-            for (const url of imageUrls) {
-              if (url.startsWith('http') && !url.includes('tmpfiles.org') && !url.includes('file.io')) {
+            for (const url of (isCloudEnv ? hostedDraftImages(imageUrls) : imageUrls)) {
+              if (isCloudEnv) {
+                const source = sellerScope.uploadPath(config.uploadTempDir, url);
+                const name = path.basename(source);
+                const target = path.join(persistentDir, name);
+                if (source !== target) fs.copyFileSync(source, target);
+                finalImageUrls.push(`/uploads/listings/${skuClean}/${name}`);
+              } else if (url.startsWith('http') && !url.includes('tmpfiles.org') && !url.includes('file.io')) {
                 const optUrl = await downloadAndOptimizeStockPhoto(url);
                 finalImageUrls.push(optUrl);
               } else if (url.includes('/uploads/')) {
@@ -5728,7 +5775,7 @@ function startWebGuiServer(port = 45900) {
         utils.logAudit("ERROR", `Unhandled request error: ${err.message}`, { stack: err.stack });
         sendError(res, err);
       }
-    });
+    }));
   });
 
   // Track active connections for graceful shutdown
@@ -5773,11 +5820,11 @@ function startWebGuiServer(port = 45900) {
     shutdownRegistered = true;
   }
 
-  // Strictly bind only to localhost loopback '127.0.0.1' for security
-  server.listen(port, '127.0.0.1', () => {
+  // Local use stays on loopback; container deployments explicitly opt in.
+  server.listen(port, host, () => {
     console.log(`\n======================================================`);
     console.log(`🚀 ListAI Pro (ebay-lister-pro) GUI server started!`);
-    console.log(`🔗 Access Dashboard: http://127.0.0.1:${port}`);
+    console.log(`🔗 Listening on ${host}:${server.address().port}`);
     console.log(`======================================================\n`);
     
     // Clean old files on startup
@@ -5796,22 +5843,24 @@ function startWebGuiServer(port = 45900) {
 
     // Start automated background inventory cross-sync check every 5 minutes
     const syncInterval = setInterval(async () => {
-      await runBackgroundTask("ebay-sync", () => ebayClient.syncListingsFromEbay());
-      await runBackgroundTask("inventory-cross-sync", () => runInventoryCrossSync());
-      await runBackgroundTask("dlq-processing", () => crossPost.processPendingSyncsDlq());
+      if (!sellerScope.isHosted()) {
+        await runBackgroundTask("ebay-sync", () => ebayClient.syncListingsFromEbay());
+        await runBackgroundTask("inventory-cross-sync", () => runInventoryCrossSync());
+        await runBackgroundTask("dlq-processing", () => crossPost.processPendingSyncsDlq());
+      }
       try {
         utils.cleanOldTempFiles();
       } catch (err) {
         utils.logAudit("ERROR", `Background temp cleanup failed: ${err.message}`);
       }
     }, 5 * 60 * 1000);
-    if (syncInterval && typeof syncInterval.unref === 'function') {
-      syncInterval.unref();
-    }
+    syncInterval.unref();
+    server.once('close', () => clearInterval(syncInterval));
 
-    // Run once on startup asynchronously
-    runInventoryCrossSync().catch(err => {
-      utils.logAudit("ERROR", `Initial startup inventory sync failed: ${err.message}`);
+    // Shared legacy marketplace jobs must not run on a hosted seller instance.
+    if (!sellerScope.isHosted()) {
+      runInventoryCrossSync().catch(err => {
+        utils.logAudit("ERROR", `Initial startup inventory sync failed: ${err.message}`);
       utils.appendNotification("inventory-cross-sync", `Startup sync failed: ${err.message}`); // [WAVE1-B]
     });
     crossPost.processPendingSyncsDlq().catch(err => {
@@ -5819,11 +5868,23 @@ function startWebGuiServer(port = 45900) {
       utils.appendNotification("dlq-processing", `Startup DLQ processing failed: ${err.message}`); // [WAVE1-B]
     });
 
-    const command = process.platform === 'win32' ? 'start' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
-    exec(`${command} http://127.0.0.1:${port}`);
+    }
+
+    if (openBrowser && host === '127.0.0.1') {
+      const command = process.platform === 'win32' ? 'start' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+      exec(`${command} http://127.0.0.1:${server.address().port}`);
+    }
   });
 
   return server;
+}
+
+function hostedDraftImages(urls) {
+  if (!Array.isArray(urls)) return [];
+  return urls.slice(0, utils.MAX_LISTING_IMAGES).filter(url => {
+    const file = sellerScope.uploadPath(config.uploadTempDir, url);
+    return file && fs.existsSync(file) && fs.statSync(file).isFile();
+  });
 }
 
 const SPRUCE_BG_STYLES = new Set(['white', 'gradient', 'transparent']);
@@ -6221,7 +6282,15 @@ module.exports = {
   isOperatorUser
 };
 
-if (require.main === module) {
-  const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 45900;
-  startWebGuiServer(port);
+function startFromEnvironment() {
+  const port = process.env.PORT ? Number(process.env.PORT) : 45900;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be an integer from 1 to 65535');
+  return startWebGuiServer(port, {
+    host: process.env.LISTER_BIND_HOST || '127.0.0.1',
+    openBrowser: process.env.LISTER_OPEN_BROWSER === 'true'
+  });
 }
+
+module.exports.startFromEnvironment = startFromEnvironment;
+
+if (require.main === module) startFromEnvironment();

@@ -1,28 +1,23 @@
-# Use official Node.js 20 LTS slim image
-FROM node:20-slim
+FROM node:24-bookworm-slim
 
-# Create and define the application directory
 WORKDIR /usr/src/app
+ENV NODE_ENV=production \
+    PORT=45900 \
+    LISTER_BIND_HOST=0.0.0.0 \
+    LISTER_STATE_DIR=/data
 
-# Copy package files
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && mkdir -p /data \
+    && chown node:node /data
 
-# Copy all source files
-COPY . .
+COPY --chown=node:node *.js ./
+COPY --chown=node:node lib/ ./lib/
+COPY --chown=node:node public/ ./public/
 
-# Expose the web server port
-EXPOSE 45900
-
-# Set environment defaults
-ENV PORT=45900
-ENV NODE_ENV=production
-
-# [HARDENING] Persist app state (billing records + listing history) on a
-# volume: all mutable state lives under LISTER_STATE_DIR (data/ + scratch/).
-# Mount a volume at /data or the first container recreate wipes every
-# customer's paid status and listings.
-ENV LISTER_STATE_DIR=/data
+USER node
 VOLUME ["/data"]
-
-# Start processes concurrently using start.js
+EXPOSE 45900
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/health',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
 CMD ["node", "start.js"]

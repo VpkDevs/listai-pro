@@ -27,7 +27,7 @@ function sanitizeLog(message) {
   const secrets = [
     { value: config.getGEMINI_API_KEY(), label: '[REDACTED_GEMINI_KEY]' },
     { value: config.getEBAY_CLIENT_SECRET(), label: '[REDACTED_CLIENT_SECRET]' },
-    { value: config.getEBAY_REFRESH_TOKEN(), label: '[REDACTED_REFRESH_TOKEN]' },
+    { value: process.env.EBAY_REFRESH_TOKEN, label: '[REDACTED_REFRESH_TOKEN]' },
     { value: config.getSTRIPE_SECRET_KEY(), label: '[REDACTED_STRIPE_SECRET_KEY]' },
     { value: config.getSTRIPE_WEBHOOK_SECRET(), label: '[REDACTED_STRIPE_WEBHOOK_SECRET]' },
     { value: typeof config.getSHOPIFY_ACCESS_TOKEN === 'function' ? config.getSHOPIFY_ACCESS_TOKEN() : null, label: '[REDACTED_SHOPIFY_TOKEN]' },

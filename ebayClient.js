@@ -13,6 +13,7 @@ class OAuthRefreshError extends Error {
 
 const config = require('./config');
 const utils = require('./utils');
+const sellerScope = require('./lib/sellerScope');
 
 let ebayAccessToken = process.env.EBAY_USER_TOKEN || null;
 
@@ -83,6 +84,7 @@ function updateBreakerState(domain, event) {
  * @returns {string|null} Current token.
  */
 function getAccessToken() {
+  if (sellerScope.isHosted()) return sellerScope.contexts.getStore()?.ebayAccessToken || null;
   return ebayAccessToken;
 }
 
@@ -92,6 +94,12 @@ function getAccessToken() {
  * @returns {void}
  */
 function setAccessToken(token) {
+  if (sellerScope.isHosted()) {
+    const context = sellerScope.contexts.getStore();
+    if (!context?.root) throw new OAuthRefreshError('No seller workspace.');
+    context.ebayAccessToken = token;
+    return;
+  }
   ebayAccessToken = token;
 }
 
@@ -246,11 +254,12 @@ async function ebayFetch(url, options = {}) {
     const headers = Object.assign({
       "Accept-Language": "en-US"
     }, options.headers, {
-      "Authorization": `Bearer ${ebayAccessToken}`
+      "Authorization": `Bearer ${getAccessToken()}`
     });
     return await fetchWithRetry(url, Object.assign({}, options, { headers }));
   };
 
+  if (sellerScope.isHosted() && !getAccessToken()) await refreshEbayAccessToken();
   let response = await makeRequest();
   if (response.status === 401) {
     utils.logAudit("WARN", `Received 401 Unauthorized from eBay on ${url}. Refreshing access token and retrying request...`);
@@ -303,9 +312,10 @@ async function refreshEbayAccessToken() {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new OAuthRefreshError(`Token refresh rejected by eBay: ${JSON.stringify(data)}`);
+        throw new OAuthRefreshError(`Token refresh rejected by eBay (HTTP ${response.status}).`);
       }
-      ebayAccessToken = data.access_token;
+      if (!data.access_token) throw new OAuthRefreshError("eBay returned no access token.");
+      setAccessToken(data.access_token);
       utils.logAudit("INFO", "Successfully obtained fresh eBay Access Token.");
     } catch (err) {
       utils.logAudit("ERROR", `OAuth Token Refresh Failed: ${err.message}`);
@@ -314,7 +324,7 @@ async function refreshEbayAccessToken() {
       }
       throw new OAuthRefreshError(`OAuth Refresh Connection Failed: ${err.message}`);
     }
-  } else if (!ebayAccessToken) {
+  } else if (!getAccessToken()) {
     const errMsg = "Credentials missing. Run --bootstrap to configure your settings.";
     utils.logAudit("FATAL", errMsg);
     console.error(`Error: ${errMsg}`);
@@ -681,7 +691,7 @@ async function getItemConditionPolicies(categoryId) {
     const response = await ebayFetch(url, {
       headers: { 
         "Accept": "application/json", 
-        "Authorization": `Bearer ${ebayAccessToken}` 
+        "Authorization": `Bearer ${getAccessToken()}`
       }
     });
     if (!response.ok) {
@@ -719,7 +729,7 @@ async function getItemConditionPolicies(categoryId) {
  * @returns {Promise<{id: string, name: string, path: string}[]>} List of suggestions.
  */
 async function getCategorySuggestions(title) {
-  if (!ebayAccessToken) return [];
+  if (!getAccessToken()) return [];
   try {
     const url = `https://api.ebay.com/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=${encodeURIComponent(title)}`;
     const response = await ebayFetch(url, {
@@ -758,7 +768,7 @@ async function suggestCategory(title) {
  * @returns {Promise<{title: string, brand: string, mpn: string, aspects: object}|null>} Resolved catalog specs.
  */
 async function lookupUPCOnEbay(upc) {
-  if (!ebayAccessToken) return null;
+  if (!getAccessToken()) return null;
   if (!upc) return null;
   const cleanUpc = String(upc).trim().replace(/[\s-]/g, '');
   if (!/^\d{8,14}$/.test(cleanUpc)) {
@@ -918,7 +928,7 @@ async function syncListingsFromEbay() {
  * @returns {Promise<string[]>} List of stock image URLs.
  */
 async function searchCatalogStockPhotos(keywords) {
-  if (!ebayAccessToken) return [];
+  if (!getAccessToken()) return [];
   utils.logAudit("INFO", `Searching eBay Catalog for keywords: "${keywords}"`);
   const urls = [];
   try {
@@ -992,7 +1002,7 @@ async function searchCatalogStockPhotos(keywords) {
  * @returns {Promise<{minPrice: number, maxPrice: number, avgPrice: number, source: string}>} Price statistics.
  */
 async function searchEbayComps(keywords, condition = "USED_EXCELLENT") {
-  if (!ebayAccessToken) {
+  if (!getAccessToken()) {
     return getFallbackPrices(condition, keywords);
   }
   
@@ -1200,7 +1210,7 @@ async function runDailyRepricer() {
  * @returns {Promise<string|null>} The detected UPC barcode or null.
  */
 async function findUpcFromComps(keywords) {
-  if (!ebayAccessToken) return null;
+  if (!getAccessToken()) return null;
   try {
     const url = `https://api.ebay.com/buy/browse/v1/item_summary/search?q=${encodeURIComponent(keywords)}&limit=5`;
     const response = await ebayFetch(url, {
@@ -1567,7 +1577,7 @@ async function uploadImageToEPS(imagePath) {
     const xmlPayload = `<?xml version="1.0" encoding="utf-8"?>
 <UploadSiteHostedPicturesRequest xmlns="urn:ebay:apis:eBLBaseComponents">
   <RequesterCredentials>
-    <eBayAuthToken>${ebayAccessToken}</eBayAuthToken>
+    <eBayAuthToken>${getAccessToken()}</eBayAuthToken>
   </RequesterCredentials>
   <PictureName>${filename}</PictureName>
   <PictureSet>Supersize</PictureSet>
