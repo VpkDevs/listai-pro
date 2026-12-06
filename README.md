@@ -9,7 +9,7 @@ Built on native Node.js core APIs and vanilla frontend HTML/CSS/JS, with exactly
 ## 🏗️ Directory Layout & Codebase Architecture
 
 ```
-ebay-lister-pro/
+listai-pro/
 ├── chrome-extension/     # Manifest V3 browser scraping extension
 │   ├── manifest.json     # Extension setup settings
 │   ├── content.js        # Amazon/eBay/Shopify/Poshmark listing scraper
@@ -63,7 +63,7 @@ Integrate Amazon, eBay, Shopify, Poshmark, and Mercari scrapers directly with yo
 1. Open Chrome and navigate to `chrome://extensions/`.
 2. Toggle **Developer mode** on in the top-right corner.
 3. Click **Load unpacked** in the top-left corner.
-4. Select the `ebay-lister-pro/chrome-extension/` directory.
+4. Select the `listai-pro/chrome-extension/` directory.
 5. Click on the extension popup, enter your dashboard API Key (from your `.env` file), and start scraping. Scraped products instantly sync to your lister dashboard as drafts.
 
 ---

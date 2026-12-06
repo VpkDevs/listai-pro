@@ -21,7 +21,7 @@ This document contains 91 sequentially scheduled, production-ready social media 
   Why did I build eBay Multi-Channel Lister Pro with zero npm dependencies? 
   Modern JS projects are bloated. A basic server pulls in hundreds of packages.
   I wrote Lister Pro using ONLY raw Node.js modules. Starts in 10ms. Fits in under 10 files. Absolutely secure.
-  Check out the source: https://github.com/vincentkinney/ebay-lister-pro
+  Check out the source: https://github.com/vincentkinney/listai-pro
 
 ### Day 3 (Thursday 2026-07-09) - Twitter/X
 - **Post ID**: 2026-W01-D3-X

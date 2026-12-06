@@ -47,7 +47,7 @@ This document contains copy-paste launch scripts ordered sequentially by launch 
 
   Here's the story of how I did it: 🧵👇
   ```
-- **Note**: Compose subsequent tweets in the thread using the assets in [Twitter Thread Assets](file:///c:/Users/MQ420_OL/DEV/ebay-lister-pro/docs/founder/launch_assets/twitter_thread.md).
+- **Note**: Compose subsequent tweets in the thread using the assets in [Twitter Thread Assets](file:///c:/Users/MQ420_OL/DEV/listai-pro/docs/founder/launch_assets/twitter_thread.md).
 
 ---
 

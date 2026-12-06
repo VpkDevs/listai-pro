@@ -1,6 +1,6 @@
 # ListAI Pro — Master Feature Maximization (Pass #2) & Architectural Entailment Specification
 
-> **Repository:** `VpkDevs/ebay-lister-pro` (`/data/data/com.termux/files/home/projects/ebay-lister-pro`)  
+> **Repository:** `VpkDevs/listai-pro` (`/data/data/com.termux/files/home/projects/listai-pro`)  
 > **Scope:** 50 Customer-Facing Capabilities (`LF-01`–`LF-25` Internal Features, `F1`–`F18` Competitor Crown Jewels, `NF-01`–`NF-07` Net-New Reseller Multipliers) + **Complete System Entailments**.
 
 ---
@@ -257,7 +257,7 @@ A customer-facing feature is never just a button or an isolated route. Every fea
 
 ## Part 4: Master Cross-System Entailment Checklist (Before & During Implementation)
 
-| Entailment Domain | Concrete Requirement in `VpkDevs/ebay-lister-pro` | Affected Files |
+| Entailment Domain | Concrete Requirement in `VpkDevs/listai-pro` | Affected Files |
 | :--- | :--- | :--- |
 | **1. Test-Suite Contract Preservation (196/196)** | • `LISTING_CSV_HEADERS` must stay the exact 14 columns.<br>• `utils.normalizeListingFields({})` must return `{ keywords: [], msrp: null, costOfGoods: null, internalNotes: '' }` (only normalize optional fields like `binLocation`, `sourcingVenue`, `consignorName`, `consignorSplitPct`, `measurements`, `externalChannels` when present on the input object).<br>• `utils.MARKETPLACE_FEES` must keep its 5 keys (`ebay, mercari, poshmark, etsy, shopify`); place Depop/Grailed/Whatnot in `utils.EXTENDED_MARKETPLACE_FEES`.<br>• `utils.sanitizeListingForMarketplace` must delete all private fields (`internalNotes`, `costOfGoods`, `binLocation`, `sourcingVenue`, `consignorName`, `consignorSplitPct`). | `utils.js`, `webServer.js`, `test-suite.js` |
 | **2. Persistent State Root (`LISTER_STATE_DIR`)** | Every new JSON data file (`expenses.json`, `delist-queue.json`, `ai-rulebooks.json`, `feedback-history.json`, `reprice-log.json`) **must** resolve under `config.dataDir` or `config.scratchDir` (which derive from `config.stateRoot`), so Railway volume mounts and `utils.safeResolvePath()` allow them without directory-traversal rejections. | `config.js`, `utils.js` |

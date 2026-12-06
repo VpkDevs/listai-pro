@@ -19,7 +19,7 @@ All times are in **US Central Time (CT)**.
 - [ ] **10:00 CT** — Send warmup DMs to micro-influencers and pre-launch supporters.
 - [ ] **14:00 CT** — Verify Docker build locally:
   ```powershell
-  docker build -t ebay-lister-pro .
+  docker build -t listai-pro .
   ```
 
 ---
@@ -43,7 +43,7 @@ All times are in **US Central Time (CT)**.
 
 - [ ] **02:01 CT (00:01 PST)** — **Product Hunt Launch goes live!**
   - Submit the draft listing via the Product Hunt console.
-  - Verification: Open `https://www.producthunt.com/posts/ebay-lister-pro` and check for 200 OK.
+  - Verification: Open `https://www.producthunt.com/posts/listai-pro` and check for 200 OK.
 - [ ] **06:00 CT** — **Post Twitter Launch Thread**.
   - Publish the pre-written Twitter thread. Pin the first tweet to your profile.
 - [ ] **09:00 CT** — **Submit Hacker News Show HN**.
