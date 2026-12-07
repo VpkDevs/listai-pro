@@ -6369,3 +6369,317 @@ test('§15 Enterprise Reseller Suite: Analytics, QuickBooks/Tax, Barcode Bins, C
     }
   });
 });
+
+// ==========================================
+// 16. Production NFR, Security, Billing Idempotency & KPI Engine
+// ==========================================
+test('§16 Production NFR Hardening: SSRF, CSV Formula Safety, Auth Isolation, Webhook Idempotency, Readiness & KPIs', async (t) => {
+  const realFetch = typeof REAL_FETCH === 'function' ? REAL_FETCH : global.fetch;
+  const imageDownloader = require('./lib/imageDownloader');
+  const accountingExport = require('./lib/accountingExport');
+  const kpiEngine = require('./lib/kpiEngine');
+
+  await t.test('SSRF hostname guard blocks IPv6 ULA/link-local, IPv4-mapped IPv6, CGNAT, integer IP & cloud metadata', () => {
+    const blocked = [
+      'http://[::1]/secret',
+      'http://[::]/secret',
+      'http://[fc00::1]/secret',
+      'http://[fd12:3456::1]/secret',
+      'http://[fe80::1]/secret',
+      'http://[::ffff:127.0.0.1]/secret',
+      'http://[::ffff:169.254.169.254]/latest/meta-data/',
+      'http://100.64.0.1/internal',
+      'http://0.0.0.1/internal',
+      'http://198.18.0.1/bench',
+      'http://224.0.0.1/multicast',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://sub.localhost/admin',
+      'http://2130706433/loopback'
+    ];
+    for (const badUrl of blocked) {
+      assert.throws(() => utils.validateRemoteImageUrl(badUrl), `Expected blocked SSRF URL: ${badUrl}`);
+    }
+    assert.strictEqual(utils.isBlockedHostname('0x7f000001'), true);
+    assert.strictEqual(utils.isBlockedHostname('::ffff:7f00:1'), true);
+    assert.strictEqual(utils.isBlockedHostname('::ffff:a9fe:a9fe'), true);
+    assert.strictEqual(utils.isBlockedHostname('i.ebayimg.com'), false);
+    assert.ok(utils.validateRemoteImageUrl('https://cdn.shopify.com/s/files/demo.jpg').startsWith('https://'));
+  });
+
+  await t.test('imageDownloader.requestWithSafeRedirects blocks redirects to loopback/private hosts', async () => {
+    const fakeRedirectToLoopback = async () => ({
+      status: 302,
+      headers: { location: 'http://127.0.0.1:45900/api/config' },
+      data: ''
+    });
+    await assert.rejects(
+      () => imageDownloader.requestWithSafeRedirects('https://i.ebayimg.com/start.jpg', {}, 5, fakeRedirectToLoopback),
+      /Blocked URL target/
+    );
+
+    const fakeLoop = async () => ({
+      status: 302,
+      headers: { location: 'https://i.ebayimg.com/next.jpg' },
+      data: ''
+    });
+    await assert.rejects(
+      () => imageDownloader.requestWithSafeRedirects('https://i.ebayimg.com/start.jpg', {}, 2, fakeLoop),
+      /Too many redirects/
+    );
+
+    let hops = 0;
+    const fakeSafeRedirect = async (opts) => {
+      hops++;
+      if (hops === 1) return { status: 301, headers: { location: '/final.jpg' }, data: '' };
+      return { status: 200, headers: { 'content-type': 'image/jpeg' }, data: Buffer.from('ok'), url: opts.url };
+    };
+    const res = await imageDownloader.requestWithSafeRedirects('https://i.ebayimg.com/start.jpg', {}, 5, fakeSafeRedirect);
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.url, 'https://i.ebayimg.com/final.jpg');
+  });
+
+  await t.test('CSV formula injection neutralization protects listing & accounting exports without breaking negative numbers', () => {
+    assert.strictEqual(webServer.csvEscape('=CMD("calc")'), "'=CMD(\"calc\")".includes('"') ? `"'=CMD(""calc"")"` : "'=CMD");
+    assert.strictEqual(webServer.csvEscape('+SUM(A1:A2)'), "'+SUM(A1:A2)");
+    assert.strictEqual(webServer.csvEscape('@IMPORTXML("x")'), `"'@IMPORTXML(""x"")"`);
+    assert.strictEqual(webServer.csvEscape('-1+1'), "'-1+1");
+    assert.strictEqual(webServer.csvEscape('-12.50'), '-12.50');
+    assert.strictEqual(webServer.csvEscape('+42'), '+42');
+
+    const csv = accountingExport.exportToCSV([
+      { orderId: 'ORD-SAFE', soldAt: '2026-12-06T00:00:00.000Z', sku: 'S1', title: '=HYPERLINK("http://evil")', buyerName: '@attacker', salePrice: 10, platformFee: 15, shippingCost: 5, cogs: 2 }
+    ]);
+    assert.ok(csv.includes('"\'=HYPERLINK(""http://evil"")"'));
+    assert.ok(csv.includes('"\'@attacker"'));
+    assert.ok(csv.includes('"-12.00"'));
+  });
+
+  await t.test('isAllowedOrigin permits APP_URL/localhost and blocks spoofed sibling domains; safeApiKeyMatch & resolveBindHost behave safely', () => {
+    const savedAppUrl = process.env.APP_URL;
+    const savedHost = process.env.HOST;
+    const savedRail = process.env.RAILWAY_ENVIRONMENT;
+    try {
+      process.env.APP_URL = 'https://listaipro.example';
+      assert.strictEqual(webServer.isAllowedOrigin('https://listaipro.example'), true);
+      assert.strictEqual(webServer.isAllowedOrigin('https://listaipro.example.evil.com'), false);
+      assert.strictEqual(webServer.isAllowedOrigin('http://127.0.0.1:45900'), true);
+      assert.strictEqual(webServer.isAllowedOrigin('https://evil.example'), false);
+
+      assert.strictEqual(webServer.safeApiKeyMatch('secret-token-123', 'secret-token-123'), true);
+      assert.strictEqual(webServer.safeApiKeyMatch('secret-token-124', 'secret-token-123'), false);
+      assert.strictEqual(webServer.safeApiKeyMatch('short', 'secret-token-123'), false);
+      assert.strictEqual(webServer.safeApiKeyMatch('', ''), false);
+
+      delete process.env.HOST;
+      delete process.env.RAILWAY_ENVIRONMENT;
+      assert.strictEqual(webServer.resolveBindHost(), '127.0.0.1');
+      process.env.RAILWAY_ENVIRONMENT = 'production';
+      assert.strictEqual(webServer.resolveBindHost(), '0.0.0.0');
+      process.env.HOST = '127.0.0.1';
+      assert.strictEqual(webServer.resolveBindHost(), '127.0.0.1');
+    } finally {
+      if (savedAppUrl === undefined) delete process.env.APP_URL; else process.env.APP_URL = savedAppUrl;
+      if (savedHost === undefined) delete process.env.HOST; else process.env.HOST = savedHost;
+      if (savedRail === undefined) delete process.env.RAILWAY_ENVIRONMENT; else process.env.RAILWAY_ENVIRONMENT = savedRail;
+    }
+  });
+
+  await t.test('HTTP server enforces /ready, X-Request-Id, p50/p95/p99 metrics, /press decode safety, no SSE wildcard CORS & hosted operator isolation', async () => {
+    webServer.resetRateLimits();
+    const savedGoogleId = process.env.GOOGLE_CLIENT_ID;
+    const savedApiKey = process.env.API_KEY;
+    const savedAdmins = process.env.ADMIN_EMAILS;
+    const server = webServer.startWebGuiServer(0);
+    await new Promise(resolve => server.once('listening', resolve));
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Readiness + X-Request-Id + COOP
+      const readyRes = await realFetch(`${base}/ready`);
+      assert.strictEqual(readyRes.status, 200);
+      assert.ok(readyRes.headers.get('x-request-id'));
+      assert.strictEqual(readyRes.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+      const readyBody = await readyRes.json();
+      assert.strictEqual(readyBody.ready, true);
+
+      // Malformed percent-encoding on /press/* returns 400 (never crashes)
+      const badPress = await realFetch(`${base}/press/%E0%A4%A`);
+      assert.strictEqual(badPress.status, 400);
+
+      // Traversal attempt blocked with 404
+      const travPress = await realFetch(`${base}/press/..%2Fterms.html`);
+      assert.strictEqual(travPress.status, 404);
+
+      // Metrics includes percentile latencies and SLO evaluation
+      const metricsRes = await realFetch(`${base}/api/metrics`);
+      assert.strictEqual(metricsRes.status, 200);
+      const metricsBody = await metricsRes.json();
+      assert.strictEqual(typeof metricsBody.errorRatePct, 'number');
+      assert.strictEqual(typeof metricsBody.serverErrors5xx, 'number');
+      assert.ok(metricsBody.overallLatency && typeof metricsBody.overallLatency.p95Ms === 'number');
+      assert.ok(metricsBody.sloStatus && metricsBody.sloStatus.checks && metricsBody.sloStatus.checks.availability5xx);
+
+      // SSE log stream must NOT emit wildcard Access-Control-Allow-Origin: *
+      process.env.API_KEY = 'test-op-key-nfr-999';
+      const sseRes = await realFetch(`${base}/api/logs/stream`, {
+        headers: { 'x-lister-api-key': 'test-op-key-nfr-999' }
+      });
+      assert.strictEqual(sseRes.status, 200);
+      assert.notStrictEqual(sseRes.headers.get('access-control-allow-origin'), '*');
+      sseRes.body.cancel().catch(() => {});
+
+      // /api/config/save rejects newline injection into .env
+      const injectRes = await realFetch(`${base}/api/config/save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-lister-api-key': 'test-op-key-nfr-999'
+        },
+        body: JSON.stringify({ SKU_PREFIX: 'SAFE\nADMIN_EMAILS=evil@attacker.com' })
+      });
+      assert.strictEqual(injectRes.status, 400);
+      const injectBody = await injectRes.json();
+      assert.strictEqual(injectBody.error, 'INVALID_CONFIG_VALUE');
+
+      // Hosted Google OAuth mode: /api/*.jpg must NOT bypass auth via isAssetRoute
+      process.env.GOOGLE_CLIENT_ID = 'test-google-client-id.apps.googleusercontent.com';
+      const bypassRes = await realFetch(`${base}/api/anything.jpg`);
+      assert.strictEqual(bypassRes.status, 401);
+
+      // Operator API key CAN access /api/kpis, /api/logs, and /api/config in hosted mode
+      const opKpiRes = await realFetch(`${base}/api/kpis`, {
+        headers: { 'x-lister-api-key': 'test-op-key-nfr-999' }
+      });
+      assert.strictEqual(opKpiRes.status, 200);
+      const opKpiBody = await opKpiRes.json();
+      assert.strictEqual(opKpiBody.product, 'ListAI Pro');
+      assert.strictEqual(opKpiBody.business.dataSource, 'verified_local_state');
+      assert.strictEqual(opKpiBody.business.revenue.monthlyRevenueFloorUsd, 500);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+      if (savedGoogleId === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = savedGoogleId;
+      if (savedApiKey === undefined) delete process.env.API_KEY; else process.env.API_KEY = savedApiKey;
+      if (savedAdmins === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = savedAdmins;
+    }
+  });
+
+  await t.test('Stripe webhook credit-pack delivery is idempotent on replay and tracks real revenue', async () => {
+    webServer.resetRateLimits();
+    const billingDbPath = config.billingDbPath;
+    const backup = fs.existsSync(billingDbPath) ? fs.readFileSync(billingDbPath, 'utf8') : null;
+    const savedSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_idempotency_secret';
+
+    const server = webServer.startWebGuiServer(0);
+    await new Promise(resolve => server.once('listening', resolve));
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      fs.writeFileSync(billingDbPath, JSON.stringify({
+        'replay-buyer@test.com': { premium: true, plan: 'pro', billingInterval: 'month' }
+      }), 'utf8');
+
+      const eventPayload = JSON.stringify({
+        id: 'evt_credit_replay_001',
+        type: 'checkout.session.completed',
+        data: {
+          object: {
+            id: 'cs_credit_replay_001',
+            customer_email: 'Replay-Buyer@Test.com',
+            metadata: { credit_pack: 'boost_100', credits: '100' }
+          }
+        }
+      });
+
+      const sendSigned = async () => {
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = require('crypto').createHmac('sha256', process.env.STRIPE_WEBHOOK_SECRET).update(`${ts}.${eventPayload}`).digest('hex');
+        return realFetch(`${base}/api/billing/webhook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'stripe-signature': `t=${ts},v1=${sig}` },
+          body: eventPayload
+        });
+      };
+
+      const first = await sendSigned();
+      assert.strictEqual(first.status, 200);
+      assert.strictEqual(webServer.getBonusListings('replay-buyer@test.com'), 100);
+
+      // Replay exact same Stripe webhook event -> MUST NOT double-grant credits
+      const second = await sendSigned();
+      assert.strictEqual(second.status, 200);
+      const secondBody = await second.json();
+      assert.strictEqual(secondBody.duplicate, true);
+      assert.strictEqual(webServer.getBonusListings('replay-buyer@test.com'), 100);
+
+      const store = webServer.readBillingStore();
+      assert.strictEqual(store['replay-buyer@test.com'].creditPackRevenueCents, 900);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+      if (savedSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET; else process.env.STRIPE_WEBHOOK_SECRET = savedSecret;
+      if (backup === null) { try { fs.unlinkSync(billingDbPath); } catch (e) {} }
+      else fs.writeFileSync(billingDbPath, backup, 'utf8');
+    }
+  });
+
+  await t.test('kpiEngine computes accurate MRR, ARR, activation, margin & $500/mo floor progress from real records', () => {
+    const kpis = kpiEngine.computeBusinessKpis({
+      billingStore: {
+        'a@test.com': { premium: true, plan: 'pro', billingInterval: 'month', creditPackRevenueCents: 900 },
+        'b@test.com': { premium: true, plan: 'power_seller', billingInterval: 'month' },
+        'c@test.com': { premium: true, plan: 'agency', billingInterval: 'year' },
+        'd@test.com': { premium: false, plan: 'starter', geminiApiKey: 'AIza-demo-user-key' }
+      },
+      usageStore: {
+        'a@test.com': { '2026-12': 100 },
+        'b@test.com': { '2026-12': 200 },
+        'd@test.com': { '2026-12': 5 }
+      },
+      history: [
+        { status: 'DRAFT' },
+        { status: 'ACTIVE' },
+        { status: 'SOLD' }
+      ],
+      billingPlans: webServer.BILLING_PLANS,
+      monthKey: '2026-12',
+      monthlyRevenueFloorUsd: 500
+    });
+
+    // Pro $19 + Power $49 + Agency annual ($1490/12 = $124.17) = $192.17
+    assert.strictEqual(kpis.accounts.total, 4);
+    assert.strictEqual(kpis.accounts.paidActive, 3);
+    assert.strictEqual(kpis.accounts.byokConfigured, 1);
+    assert.strictEqual(kpis.revenue.mrrUsd, 192.17);
+    assert.strictEqual(kpis.revenue.creditPackRevenueUsd, 9);
+    assert.strictEqual(kpis.funnel.activatedAccounts, 3);
+    assert.strictEqual(kpis.funnel.activationRatePct, 75);
+    assert.strictEqual(kpis.usage.listingsGeneratedThisMonth, 305);
+    assert.strictEqual(kpis.usage.inventory.sold, 1);
+    assert.ok(kpis.unitEconomics.estimatedGrossMarginPct > 90);
+    assert.strictEqual(kpis.revenue.floorGapUsd, 307.83);
+  });
+
+  await t.test('Buyer-facing pages (press, terms, faq, privacy) & Dockerfile are honest, synced, and launch-ready', () => {
+    const press = fs.readFileSync(path.join(__dirname, 'public', 'press.html'), 'utf8');
+    const terms = fs.readFileSync(path.join(__dirname, 'public', 'terms.html'), 'utf8');
+    const faq = fs.readFileSync(path.join(__dirname, 'public', 'faq.html'), 'utf8');
+    const privacy = fs.readFileSync(path.join(__dirname, 'public', 'privacy.html'), 'utf8');
+    const dockerfile = fs.readFileSync(path.join(__dirname, 'Dockerfile'), 'utf8');
+
+    assert.ok(!/zero-dependency/i.test(press), 'press.html must not falsely claim zero dependencies');
+    assert.ok(!press.includes('press@ebaylisterpro.com'), 'press.html must not contain unverified placeholder email');
+    assert.ok(press.includes('ListAI Pro'));
+    assert.ok(press.includes('axios') && press.includes('sharp'));
+
+    assert.ok(terms.includes('$149/month') && terms.includes('Credit Boost Packs'));
+    assert.ok(faq.includes('Agency') && faq.includes('Whatnot') && faq.includes('Facebook Marketplace'));
+    assert.ok(privacy.includes('Resend'));
+
+    assert.ok(dockerfile.includes('npm ci --omit=dev'));
+    assert.ok(dockerfile.includes('USER node'));
+    assert.ok(dockerfile.includes('HEALTHCHECK'));
+    assert.ok(dockerfile.includes('HOST=0.0.0.0'));
+  });
+});
