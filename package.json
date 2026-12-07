@@ -1,7 +1,7 @@
 {
   "name": "listai-pro",
   "version": "1.0.0",
-  "description": "Zero-dependency enterprise-grade Multi-Channel eBay Lister & Reseller Platform",
+  "description": "Minimal-dependency (axios + sharp) Multi-Channel Reseller AI Listing Platform",
   "main": "start.js",
   "type": "commonjs",
   "scripts": {
