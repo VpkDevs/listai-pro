@@ -19,6 +19,7 @@ const complianceScanner = require('./lib/complianceScanner');
 const sourcingAnalytics = require('./lib/sourcingAnalytics');
 const inventorySync = require('./lib/inventorySync');
 const repricerLib = require('./lib/repricer');
+const kpiEngine = require('./lib/kpiEngine');
 
 function sendError(res, err, status = 500) {
   if (res.headersSent || res.writableEnded) return;
@@ -177,7 +178,10 @@ const BULK_ALLOWED_STATUSES = ["ACTIVE", "DRAFT", "ENDED", "SOLD"];
  * @returns {string} CSV-safe cell text.
  */
 function csvEscape(value) {
-  const str = value === null || value === undefined ? "" : String(value);
+  const raw = value === null || value === undefined ? "" : String(value);
+  const str = typeof utils.neutralizeCsvFormula === 'function'
+    ? utils.neutralizeCsvFormula(raw)
+    : raw;
   if (/[",\r\n]/.test(str)) {
     return '"' + str.replace(/"/g, '""') + '"';
   }
@@ -889,7 +893,7 @@ function getBonusListings(email, monthKey = usageMonthKey()) {
  * @param {string} [monthKey]
  * @returns {number} New bonus total for the month.
  */
-function addBonusListings(email, creditsToAdd, monthKey = usageMonthKey()) {
+function addBonusListings(email, creditsToAdd, monthKey = usageMonthKey(), meta = {}) {
   email = String(email || "").trim().toLowerCase();
   const delta = Math.max(0, Math.floor(Number(creditsToAdd) || 0));
   if (!email || delta === 0) return 0;
@@ -898,6 +902,20 @@ function addBonusListings(email, creditsToAdd, monthKey = usageMonthKey()) {
   const rec = billingHistory[email] || { premium: false, plan: 'starter' };
   if (!rec.bonusListings || typeof rec.bonusListings !== 'object') {
     rec.bonusListings = {};
+  }
+  if (meta && meta.eventId) {
+    const eventKey = String(meta.eventId).trim();
+    const seen = Array.isArray(rec.processedCreditEvents) ? rec.processedCreditEvents : [];
+    if (seen.includes(eventKey)) {
+      utils.logAudit("INFO", `Skipped duplicate credit pack grant (${eventKey}) for ${email}`);
+      return Number(rec.bonusListings[monthKey]) || 0;
+    }
+    seen.push(eventKey);
+    rec.processedCreditEvents = seen.slice(-200);
+  }
+  const amountCents = Math.max(0, Math.floor(Number(meta && meta.amountCents) || 0));
+  if (amountCents > 0) {
+    rec.creditPackRevenueCents = (Number(rec.creditPackRevenueCents) || 0) + amountCents;
   }
   const current = Number(rec.bonusListings[monthKey]) || 0;
   rec.bonusListings[monthKey] = current + delta;
@@ -1317,9 +1335,11 @@ function refuseUserKeyFailure(res, err, email) {
 
 const activeSessions = new Map();
 
-// Metrics tracking structure
+// Metrics tracking structure (bounded endpoint cardinality to prevent OOM on 404 scans)
+const MAX_METRIC_ENDPOINTS = 200;
 const metrics = {
   totalRequests: 0,
+  serverErrors5xx: 0,
   endpointCounts: {},
   endpointErrors: {},
   latencyData: new Map(),
@@ -1329,7 +1349,9 @@ const metrics = {
   }
 };
 
-// Zero-dependency token bucket rate limiter
+// Sliding token bucket rate limiter (bounded IP cache to prevent unbounded memory growth)
+const MAX_RATE_LIMIT_IPS = 2000;
+const RATE_LIMIT_STALE_MS = 10 * 60 * 1000;
 const rateLimits = new Map();
 const RATE_LIMIT_CAPACITY = 60;
 const RATE_LIMIT_REFILL_RATE = 1; // 1 token per second
@@ -1338,6 +1360,20 @@ const analyzeRateLimits = new Map();
 const ANALYZE_LIMIT_CAPACITY = 5;
 const ANALYZE_REFILL_RATE = 5 / 60; // 5 tokens per 60 seconds
 
+function pruneStaleRateLimits(limitsMap, now) {
+  if (limitsMap.size <= MAX_RATE_LIMIT_IPS) return;
+  for (const [key, entry] of limitsMap.entries()) {
+    if ((now - entry.lastRefill) > RATE_LIMIT_STALE_MS) {
+      limitsMap.delete(key);
+    }
+  }
+  while (limitsMap.size > MAX_RATE_LIMIT_IPS) {
+    const oldestKey = limitsMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    limitsMap.delete(oldestKey);
+  }
+}
+
 function checkRateLimit(ip, path) {
   const isAnalyze = path === '/api/analyze';
   const limitsMap = isAnalyze ? analyzeRateLimits : rateLimits;
@@ -1345,6 +1381,7 @@ function checkRateLimit(ip, path) {
   const refillRate = isAnalyze ? ANALYZE_REFILL_RATE : RATE_LIMIT_REFILL_RATE;
   
   const now = Date.now();
+  pruneStaleRateLimits(limitsMap, now);
   if (!limitsMap.has(ip)) {
     limitsMap.set(ip, { tokens: capacity - 1, lastRefill: now });
     return true;
@@ -1366,10 +1403,81 @@ function isAllowedOrigin(origin) {
   if (!origin) return false;
   try {
     const url = new URL(origin);
-    return url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.protocol === 'chrome-extension:';
+    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.protocol === 'chrome-extension:') {
+      return true;
+    }
+    const configuredAppUrl = typeof config.getAPP_URL === 'function' ? config.getAPP_URL() : process.env.APP_URL;
+    if (configuredAppUrl) {
+      try {
+        if (url.origin === new URL(configuredAppUrl).origin) return true;
+      } catch (e) {}
+    }
+    if (process.env.RAILWAY_STATIC_URL) {
+      try {
+        const railwayOrigin = process.env.RAILWAY_STATIC_URL.startsWith('http')
+          ? new URL(process.env.RAILWAY_STATIC_URL).origin
+          : `https://${process.env.RAILWAY_STATIC_URL}`;
+        if (url.origin === railwayOrigin) return true;
+      } catch (e) {}
+    }
+    return false;
   } catch (e) {
     return false;
   }
+}
+
+/**
+ * Resolves the network host address the HTTP server binds to.
+ * Defaults to 127.0.0.1 locally for desktop safety, and 0.0.0.0 inside cloud
+ * container environments (or whenever HOST is explicitly provided).
+ * @returns {string}
+ */
+function resolveBindHost() {
+  const explicit = String(process.env.HOST || '').trim();
+  if (explicit) return explicit;
+  const isCloudRuntime = !!(
+    process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RAILWAY_STATIC_URL ||
+    process.env.RENDER ||
+    process.env.FLY_APP_NAME
+  );
+  return isCloudRuntime ? '0.0.0.0' : '127.0.0.1';
+}
+
+/**
+ * Constant-time API key comparison using SHA-256 digests so key length
+ * and prefix matches are never leaked via timing side channels.
+ * @param {string} provided
+ * @param {string} expected
+ * @returns {boolean}
+ */
+function safeApiKeyMatch(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  if (!provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Enforces operator-only access on sensitive operational endpoints when hosted
+ * Google OAuth multi-tenant auth is enabled, while keeping single-owner local
+ * mode frictionless.
+ */
+function requireOperatorInHostedMode(user, res, clientIp, routeLabel) {
+  if (!config.getGOOGLE_CLIENT_ID()) return true;
+  if (!user || !user.email) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: "LOGIN_REQUIRED", message: "Please log in." }));
+    return false;
+  }
+  if (!isOperatorUser(user)) {
+    utils.logAudit("WARN", `Non-operator ${user.email} attempted ${routeLabel} from ${clientIp}`);
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: "OPERATOR_ONLY", message: "Only the deployment operator can access this endpoint." }));
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -1421,7 +1529,7 @@ function resolveAuthenticatedUser(req) {
   // authenticates as the premium operator.
   const configuredApiKey = config.getAPI_KEY();
   const apiKey = req.headers['x-lister-api-key'] || (new URL(req.url, 'http://localhost')).searchParams.get('apiKey');
-  if (configuredApiKey && apiKey && apiKey === configuredApiKey) {
+  if (safeApiKeyMatch(apiKey, configuredApiKey)) {
     return { email: EXTENSION_OPERATOR_EMAIL, role: "API_USER", isPremium: true };
   }
 
@@ -1679,7 +1787,8 @@ async function runDiagnosticsHealth() {
   
   const checkFolderWritable = (dir) => {
     try {
-      const testFile = path.join(dir, `.health-check-${Date.now()}`);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const testFile = path.join(dir, `.health-check-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
       fs.writeFileSync(testFile, 'ok', 'utf8');
       fs.unlinkSync(testFile);
       return { status: "OK" };
@@ -1688,10 +1797,11 @@ async function runDiagnosticsHealth() {
     }
   };
 
+  const resolvedDataDir = config.dataDir || (config.stateRoot ? path.join(config.stateRoot, 'data') : path.join(process.cwd(), 'data'));
   reports.storage = {
     scratch: checkFolderWritable(config.scratchDir),
     uploads: checkFolderWritable(config.uploadTempDir),
-    data: checkFolderWritable(path.join(process.cwd(), 'data'))
+    data: checkFolderWritable(resolvedDataDir)
   };
 
   const totalMem = os.totalmem();
@@ -1744,13 +1854,20 @@ async function runDiagnosticsHealth() {
  */
 function startWebGuiServer(port = 45900) {
   const activeSockets = new Set();
+  const MAX_SSE_LOG_CLIENTS = 20;
+  let activeSseLogClients = 0;
+  let isShuttingDown = false;
 
   const server = http.createServer((req, res) => {
     const traceId = crypto.randomBytes(8).toString('hex');
+    res.setHeader('X-Request-Id', traceId);
     utils.asyncLocalStorage.run({ traceId }, async () => {
       activeRequests++;
+      let decremented = false;
       const decrementRequests = () => {
-        activeRequests--;
+        if (decremented) return;
+        decremented = true;
+        activeRequests = Math.max(0, activeRequests - 1);
       };
       res.on('finish', decrementRequests);
       res.on('close', decrementRequests);
@@ -1773,11 +1890,16 @@ function startWebGuiServer(port = 45900) {
           }
         }
 
-        // Hook res.end to record metrics
+        // Hook res.end to record metrics (bounded endpoint key cardinality)
         const originalEnd = res.end;
         res.end = function (...args) {
           const duration = Date.now() - startTime;
-          const pathKey = `${req.method} ${parsedUrl.pathname}`;
+          const rawPathKey = `${req.method} ${parsedUrl.pathname}`;
+          const pathKey = (res.statusCode === 404 && !metrics.latencyData.has(rawPathKey))
+            ? `${req.method} /*(404)`
+            : ((metrics.latencyData.has(rawPathKey) || metrics.latencyData.size < MAX_METRIC_ENDPOINTS)
+                ? rawPathKey
+                : `${req.method} /OTHER`);
           
           if (!metrics.latencyData.has(pathKey)) {
             metrics.latencyData.set(pathKey, []);
@@ -1792,6 +1914,9 @@ function startWebGuiServer(port = 45900) {
           metrics.endpointCounts[pathKey] = (metrics.endpointCounts[pathKey] || 0) + 1;
           if (res.statusCode >= 400) {
             metrics.endpointErrors[pathKey] = (metrics.endpointErrors[pathKey] || 0) + 1;
+          }
+          if (res.statusCode >= 500) {
+            metrics.serverErrors5xx++;
           }
 
           originalEnd.apply(res, args);
@@ -1817,6 +1942,7 @@ function startWebGuiServer(port = 45900) {
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self';");
         res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
         res.setHeader('X-XSS-Protection', '1; mode=block');
         res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
         res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()');
@@ -1879,7 +2005,8 @@ function startWebGuiServer(port = 45900) {
         // Local Request Rate Limiting
         if (parsedUrl.pathname.startsWith('/api/') && !checkRateLimit(clientIp, parsedUrl.pathname)) {
           utils.logAudit("WARN", `Rate limit exceeded by ${clientIp} on ${parsedUrl.pathname}`);
-          res.writeHead(429, { 'Content-Type': 'application/json' });
+          const retryAfterSeconds = parsedUrl.pathname === '/api/analyze' ? '12' : '5';
+          res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': retryAfterSeconds });
           res.end(JSON.stringify({ error: "TOO_MANY_REQUESTS", message: "Rate limit exceeded. Please slow down." }));
           return;
         }
@@ -1893,6 +2020,7 @@ function startWebGuiServer(port = 45900) {
       '/faq', '/faq.html',
       '/press', '/press.html',
       '/health',
+      '/ready',
       '/api/status',
       '/api/metrics',
       '/api/auth/google/login',
@@ -1901,7 +2029,14 @@ function startWebGuiServer(port = 45900) {
     ];
     
     const isApiRoute = parsedUrl.pathname.startsWith('/api/');
-    const isAssetRoute = parsedUrl.pathname.endsWith('.js') || parsedUrl.pathname.endsWith('.css') || parsedUrl.pathname.endsWith('.png') || parsedUrl.pathname.endsWith('.jpg') || parsedUrl.pathname.endsWith('.jpeg') || parsedUrl.pathname.endsWith('.webp');
+    const isAssetRoute = !isApiRoute && (
+      parsedUrl.pathname.endsWith('.js') ||
+      parsedUrl.pathname.endsWith('.css') ||
+      parsedUrl.pathname.endsWith('.png') ||
+      parsedUrl.pathname.endsWith('.jpg') ||
+      parsedUrl.pathname.endsWith('.jpeg') ||
+      parsedUrl.pathname.endsWith('.webp')
+    );
     
     const user = getAuthenticatedUser(req);
     const isAuthRequired = config.getGOOGLE_CLIENT_ID() && !openPaths.includes(parsedUrl.pathname) && !isAssetRoute;
@@ -1931,12 +2066,25 @@ function startWebGuiServer(port = 45900) {
     // landing page was reachable. Whitelisted extensions + a hard traversal
     // guard keep this from becoming a generic file server.
     if (req.method === 'GET' && parsedUrl.pathname.startsWith('/press/')) {
-      const pressDir = path.join(__dirname, 'public', 'press');
-      const rel = decodeURIComponent(parsedUrl.pathname.slice('/press/'.length));
+      const pressDir = path.resolve(__dirname, 'public', 'press');
+      let rel;
+      try {
+        rel = decodeURIComponent(parsedUrl.pathname.slice('/press/'.length));
+      } catch (decodeErr) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Bad request');
+        return;
+      }
+      if (!rel || rel.includes('\0') || rel.includes('\\')) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Not found');
+        return;
+      }
       const ext = path.extname(rel).toLowerCase();
       const PRESS_TYPES = { '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif' };
-      const filePath = path.join(pressDir, rel);
-      if (!PRESS_TYPES[ext] || rel.includes('..') || !filePath.startsWith(pressDir)) {
+      const filePath = path.resolve(pressDir, rel);
+      const relFromPress = path.relative(pressDir, filePath);
+      if (!PRESS_TYPES[ext] || rel.includes('..') || !relFromPress || relFromPress.startsWith('..') || path.isAbsolute(relFromPress)) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         res.end('Not found');
         return;
@@ -2756,13 +2904,26 @@ function startWebGuiServer(port = 45900) {
 
           if (event.type === 'checkout.session.completed') {
             const session = event.data.object;
-            const email = session.customer_email || session.customer_details?.email;
+            const rawEmail = session.customer_email || session.customer_details?.email;
+            const email = rawEmail ? String(rawEmail).trim().toLowerCase() : '';
             if (email) {
               if (session.metadata && session.metadata.credit_pack) {
                 const packDef = CREDIT_PACKS[session.metadata.credit_pack];
                 const creditsToGrant = packDef ? packDef.listings : (Number(session.metadata.credits) || 0);
+                const amountCents = packDef ? packDef.amountCents : (Number(session.amount_total) || 0);
+                const grantEventKey = (event && event.id) || (session && session.id) || null;
                 if (creditsToGrant > 0) {
-                  addBonusListings(email, creditsToGrant);
+                  const existingRec = billingHistory[email] || {};
+                  const alreadyProcessed = grantEventKey &&
+                    Array.isArray(existingRec.processedCreditEvents) &&
+                    existingRec.processedCreditEvents.includes(String(grantEventKey).trim());
+                  if (alreadyProcessed) {
+                    utils.logAudit("INFO", `Duplicate Stripe Credit Pack webhook (${grantEventKey}) ignored for ${email}`);
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ received: true, duplicate: true }));
+                    return;
+                  }
+                  addBonusListings(email, creditsToGrant, usageMonthKey(), { eventId: grantEventKey, amountCents });
                   utils.logAudit("INFO", `Stripe Credit Pack (${session.metadata.credit_pack}: +${creditsToGrant} listings) granted to ${email}`);
                 }
               } else {
@@ -3591,16 +3752,22 @@ function startWebGuiServer(port = 45900) {
 
     // API: Real-time logs SSE stream
     if (req.method === 'GET' && parsedUrl.pathname === '/api/logs/stream') {
+      if (!requireOperatorInHostedMode(user, res, clientIp, '/api/logs/stream')) return;
+      if (activeSseLogClients >= MAX_SSE_LOG_CLIENTS) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: "TOO_MANY_STREAM_CLIENTS", message: "Too many active log streams." }));
+        return;
+      }
       const logPath = config.logPath;
       if (!fs.existsSync(logPath)) {
         try { fs.writeFileSync(logPath, '', 'utf8'); } catch (e) {}
       }
 
+      activeSseLogClients++;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*'
+        'Connection': 'keep-alive'
       });
       res.write('\n'); // keep connection alive
 
@@ -3634,9 +3801,15 @@ function startWebGuiServer(port = 45900) {
         }
       });
 
-      req.on('close', () => {
-        watcher.close();
-      });
+      let cleaned = false;
+      const cleanupWatcher = () => {
+        if (cleaned) return;
+        cleaned = true;
+        activeSseLogClients = Math.max(0, activeSseLogClients - 1);
+        try { watcher.close(); } catch (e) {}
+      };
+      watcher.on('error', cleanupWatcher);
+      req.on('close', cleanupWatcher);
       return;
     }
 
@@ -3855,6 +4028,31 @@ function startWebGuiServer(port = 45900) {
       return;
     }
 
+    // API: Readiness probe (cloud load balancers / zero-downtime deploys)
+    if (req.method === 'GET' && parsedUrl.pathname === '/ready') {
+      if (isShuttingDown) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ready: false, reason: 'SHUTTING_DOWN' }));
+        return;
+      }
+      try {
+        const report = await runDiagnosticsHealth();
+        const ready = report.status === 'ok';
+        res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ready,
+          status: report.status,
+          uptimeSeconds: Math.round(process.uptime()),
+          activeRequests,
+          persistentVolumeConfigured: !!(process.env.LISTER_STATE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH)
+        }));
+      } catch (err) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ready: false, reason: err.message }));
+      }
+      return;
+    }
+
     // API: Health check
     if (req.method === 'GET' && parsedUrl.pathname === '/health') {
       try {
@@ -3893,31 +4091,37 @@ function startWebGuiServer(port = 45900) {
       return;
     }
 
-    // API: Get Metrics
+    // API: Get Metrics (includes p50/p95/p99 latency percentiles & SLO status)
     if (req.method === 'GET' && parsedUrl.pathname === '/api/metrics') {
-      const activeLatencies = {};
-      for (const [pathKey, list] of metrics.latencyData.entries()) {
-        if (list.length > 0) {
-          const sum = list.reduce((a, b) => a + b, 0);
-          activeLatencies[pathKey] = {
-            count: list.length,
-            avgMs: Math.round(sum / list.length),
-            minMs: Math.min(...list),
-            maxMs: Math.max(...list)
-          };
-        }
-      }
-
+      const latencySummary = kpiEngine.summarizeLatencies(metrics.latencyData);
       const memory = process.memoryUsage();
       const cpu = process.cpuUsage();
+      const dlqSummary = await crossPost.getDlqSummary().catch(() => ({ pending: 0 }));
+      const circuitDomains = ebayClient.getCircuitBreakerStatus().domains;
+      const sloStatus = kpiEngine.evaluateSloStatus({
+        totalRequests: metrics.totalRequests,
+        serverErrors5xx: metrics.serverErrors5xx,
+        overallP95Ms: latencySummary.overall.p95Ms,
+        dlqPending: Number(dlqSummary && (dlqSummary.pending ?? dlqSummary.count)) || 0,
+        circuitBreakers: circuitDomains,
+        stateDirWritable: true,
+        isProduction: process.env.NODE_ENV === 'production',
+        persistentVolumeConfigured: !!(process.env.LISTER_STATE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH),
+        heapUsedBytes: memory.heapUsed,
+        heapTotalBytes: memory.heapTotal
+      });
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         uptime: Math.round(process.uptime()),
         totalRequests: metrics.totalRequests,
+        serverErrors5xx: metrics.serverErrors5xx,
+        errorRatePct: sloStatus.errorRatePct,
         endpointCounts: metrics.endpointCounts,
         endpointErrors: metrics.endpointErrors,
-        latencies: activeLatencies,
+        latencies: latencySummary.perEndpoint,
+        overallLatency: latencySummary.overall,
+        sloStatus,
         memoryUsage: {
           rss: Math.round(memory.rss / 1024 / 1024) + ' MB',
           heapTotal: Math.round(memory.heapTotal / 1024 / 1024) + ' MB',
@@ -3926,13 +4130,44 @@ function startWebGuiServer(port = 45900) {
         },
         cpuUsage: cpu,
         activeSockets: activeSockets.size,
-        circuitBreakers: ebayClient.getCircuitBreakerStatus().domains
+        circuitBreakers: circuitDomains
       }, null, 2));
+      return;
+    }
+
+    // API: Live Business KPIs & NFR/SLO Scorecard (strictly verified local state; operator-only in hosted mode)
+    if (req.method === 'GET' && parsedUrl.pathname === '/api/kpis') {
+      if (!requireOperatorInHostedMode(user, res, clientIp, '/api/kpis')) return;
+      try {
+        const healthReport = await runDiagnosticsHealth().catch(() => ({ status: 'error' }));
+        const dlqSummary = await crossPost.getDlqSummary().catch(() => ({ pending: 0 }));
+        const snapshot = kpiEngine.buildKpiSnapshot({
+          billingStore: readBillingStore(),
+          usageStore: readUsageStore(),
+          history: utils.readJsonFileSecure(config.historyPath, []),
+          billingPlans: BILLING_PLANS,
+          monthKey: usageMonthKey(),
+          metrics,
+          dlqPending: Number(dlqSummary && (dlqSummary.pending ?? dlqSummary.count)) || 0,
+          circuitBreakers: ebayClient.getCircuitBreakerStatus().domains,
+          stateDirWritable: healthReport.status === 'ok',
+          isProduction: process.env.NODE_ENV === 'production',
+          persistentVolumeConfigured: !!(process.env.LISTER_STATE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH),
+          uptimeSeconds: process.uptime(),
+          memoryUsage: process.memoryUsage()
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(snapshot, null, 2));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'KPI_ERROR', message: err.message }));
+      }
       return;
     }
 
     // API: Get logs
     if (req.method === 'GET' && parsedUrl.pathname === '/api/logs') {
+      if (!requireOperatorInHostedMode(user, res, clientIp, '/api/logs')) return;
       try {
         const logFilePath = config.logPath;
         let logsText = "";
@@ -3964,6 +4199,7 @@ function startWebGuiServer(port = 45900) {
 
     // API: Clear logs
     if ((req.method === 'POST' || req.method === 'DELETE') && parsedUrl.pathname === '/api/logs') {
+      if (!requireOperatorInHostedMode(user, res, clientIp, '/api/logs')) return;
       try {
         const logFilePath = config.logPath;
         fs.writeFileSync(logFilePath, '', 'utf8');
@@ -4346,6 +4582,7 @@ function startWebGuiServer(port = 45900) {
 
     // API: Read non-secret configuration + boolean secret status flags for Onboarding Wizard prefill
     if (req.method === 'GET' && parsedUrl.pathname === '/api/config') {
+      if (!requireOperatorInHostedMode(user, res, clientIp, '/api/config')) return;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         EBAY_CLIENT_ID: config.getEBAY_CLIENT_ID() || '',
@@ -4474,6 +4711,12 @@ function startWebGuiServer(port = 45900) {
             if (!allowedKeys.includes(key)) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: `Unauthorized or invalid config key: ${key}` }));
+              return;
+            }
+            const rawVal = payload[key] === null || payload[key] === undefined ? '' : String(payload[key]);
+            if (/[\r\n\0]/.test(rawVal)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: "INVALID_CONFIG_VALUE", message: `Config value for ${key} cannot contain newlines or null bytes.` }));
               return;
             }
           }
@@ -5731,13 +5974,18 @@ function startWebGuiServer(port = 45900) {
     });
   });
 
+  // Harden HTTP server socket & header timeouts (slowloris defense)
+  server.requestTimeout = 120000;
+  server.headersTimeout = 30000;
+  server.keepAliveTimeout = 65000;
+  server.maxHeadersCount = 100;
+
   // Track active connections for graceful shutdown
   server.on('connection', socket => {
     activeSockets.add(socket);
     socket.on('close', () => activeSockets.delete(socket));
   });
 
-  let isShuttingDown = false;
   const gracefulShutdown = () => {
     if (isShuttingDown) return;
     isShuttingDown = true;
@@ -5773,11 +6021,20 @@ function startWebGuiServer(port = 45900) {
     shutdownRegistered = true;
   }
 
-  // Strictly bind only to localhost loopback '127.0.0.1' for security
-  server.listen(port, '127.0.0.1', () => {
+  // Bind to 127.0.0.1 locally for safety, or 0.0.0.0 inside cloud containers / explicit HOST
+  const bindHost = resolveBindHost();
+  let syncInterval = null;
+  server.on('close', () => {
+    if (syncInterval) {
+      clearInterval(syncInterval);
+      syncInterval = null;
+    }
+  });
+
+  server.listen(port, bindHost, () => {
     console.log(`\n======================================================`);
     console.log(`🚀 ListAI Pro (listai-pro) GUI server started!`);
-    console.log(`🔗 Access Dashboard: http://127.0.0.1:${port}`);
+    console.log(`🔗 Access Dashboard: http://${bindHost}:${port}`);
     console.log(`======================================================\n`);
     
     // Clean old files on startup
@@ -5795,7 +6052,7 @@ function startWebGuiServer(port = 45900) {
     }
 
     // Start automated background inventory cross-sync check every 5 minutes
-    const syncInterval = setInterval(async () => {
+    syncInterval = setInterval(async () => {
       await runBackgroundTask("ebay-sync", () => ebayClient.syncListingsFromEbay());
       await runBackgroundTask("inventory-cross-sync", () => runInventoryCrossSync());
       await runBackgroundTask("dlq-processing", () => crossPost.processPendingSyncsDlq());
@@ -5819,8 +6076,17 @@ function startWebGuiServer(port = 45900) {
       utils.appendNotification("dlq-processing", `Startup DLQ processing failed: ${err.message}`); // [WAVE1-B]
     });
 
-    const command = process.platform === 'win32' ? 'start' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
-    exec(`${command} http://127.0.0.1:${port}`);
+    const skipBrowserOpen = (
+      bindHost !== '127.0.0.1' ||
+      process.env.NODE_ENV === 'production' ||
+      process.env.NODE_ENV === 'test' ||
+      process.env.NO_OPEN_BROWSER === 'true' ||
+      process.env.CI === 'true'
+    );
+    if (!skipBrowserOpen && require.main === module) {
+      const command = process.platform === 'win32' ? 'start' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+      exec(`${command} http://127.0.0.1:${port}`);
+    }
   });
 
   return server;
@@ -6218,7 +6484,11 @@ module.exports = {
   // [HARDENING] Exported for unit tests
   BILLING_PLANS,
   getAppBaseUrl,
-  isOperatorUser
+  isOperatorUser,
+  isAllowedOrigin,
+  resolveBindHost,
+  safeApiKeyMatch,
+  kpiEngine
 };
 
 if (require.main === module) {

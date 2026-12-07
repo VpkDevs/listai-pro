@@ -111,30 +111,111 @@ function safeResolvePath(targetPath) {
 }
 
 const MAX_LISTING_IMAGES = 24;
-const BLOCKED_URL_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1']);
+const BLOCKED_URL_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  '[::1]',
+  '::1',
+  '[::]',
+  '::',
+  'metadata',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data'
+]);
+
+function isPrivateIpv4Octets(parts) {
+  if (!Array.isArray(parts) || parts.length !== 4) return true;
+  if (parts.some(p => !Number.isInteger(p) || p < 0 || p > 255)) return true;
+  const [a, b, c] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // RFC 6598 CGNAT
+  if (a === 169 && b === 254) return true;            // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;   // RFC 1918
+  if (a === 192 && b === 0 && c === 0) return true;   // IETF protocol assignments
+  if (a === 192 && b === 168) return true;            // RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmark testing
+  if (a >= 224) return true;                          // Multicast / reserved
+  return false;
+}
 
 /**
- * Returns true when a hostname resolves to a private or loopback address.
+ * Returns true when a hostname resolves to a private, loopback, link-local,
+ * unique-local IPv6, IPv4-mapped private IPv6, or cloud metadata address.
  * @param {string} hostname
  * @returns {boolean}
  */
 function isBlockedHostname(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/\.$/, '');
-  if (!h) return true;
-  if (BLOCKED_URL_HOSTS.has(h)) return true;
-  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  const raw = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!raw) return true;
+  if (BLOCKED_URL_HOSTS.has(raw)) return true;
 
+  const h = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  if (!h || BLOCKED_URL_HOSTS.has(h)) return true;
+  if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return true;
+
+  // Reject single-integer decimal or hex IPv4 literals (e.g. 2130706433, 0x7f000001)
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/.test(h)) {
+    const num = h.startsWith('0x') ? parseInt(h, 16) : Number(h);
+    if (!Number.isFinite(num) || num < 0 || num > 0xffffffff) return true;
+    return isPrivateIpv4Octets([(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255]);
+  }
+
+  // Standard dotted-quad IPv4
   const ipv4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const parts = ipv4Match.slice(1).map(Number);
-    if (parts.some(p => p > 255)) return true;
-    if (parts[0] === 10) return true;
-    if (parts[0] === 127) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    return isPrivateIpv4Octets(ipv4Match.slice(1).map(Number));
+  }
+
+  // IPv6 addresses (including zone IDs, ULA, link-local, multicast, IPv4-mapped)
+  if (h.includes(':')) {
+    const noZone = h.split('%')[0];
+    if (noZone === '::' || noZone === '::1') return true;
+    if (/^(?:0+:){7}0*[01]$/.test(noZone)) return true;
+
+    // Dotted IPv4-mapped IPv6: ::ffff:127.0.0.1
+    const mappedDotted = noZone.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (mappedDotted) {
+      return isPrivateIpv4Octets(mappedDotted.slice(1).map(Number));
+    }
+
+    // Hex-normalized IPv4-mapped IPv6 produced by Node WHATWG URL: ::ffff:7f00:1
+    const mappedHex = noZone.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateIpv4Octets([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255]);
+    }
+
+    // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10), multicast (ff00::/8)
+    const firstGroup = noZone.split(':')[0];
+    if (firstGroup && /^[0-9a-f]{1,4}$/.test(firstGroup)) {
+      const val = parseInt(firstGroup, 16);
+      if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+      if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+      if ((val & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+      if ((val & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    }
   }
   return false;
+}
+
+/**
+ * Neutralizes CSV / spreadsheet formula injection (CWE-1236) by prefixing
+ * leading formula triggers (=, +, -, @, tab, CR) with a single quote while
+ * leaving legitimate signed numeric values (e.g. "-12.50") untouched.
+ * @param {*} value
+ * @returns {string}
+ */
+function neutralizeCsvFormula(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (!str) return '';
+  if (/^[+-]\d+(?:\.\d+)?$/.test(str.trim())) return str;
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
 }
 
 /**
@@ -1115,6 +1196,7 @@ module.exports = {
   MAX_LISTING_IMAGES,
   isBlockedHostname,
   validateRemoteImageUrl,
+  neutralizeCsvFormula,
   resolveUploadsPath,
   writeJsonFileSecure,
   writeJsonFileSecureAsync,

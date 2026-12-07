@@ -25,7 +25,10 @@ async function sendEmail({ to, subject, text }) {
         'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text })
+      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text }),
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(10000)
+        : undefined
     });
     if (!res.ok) return { sent: false, reason: `PROVIDER_${res.status}` };
     return { sent: true };
