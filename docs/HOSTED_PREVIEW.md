@@ -4,7 +4,7 @@ List AI Pro has two operating modes. Local loopback keeps existing single-operat
 
 ## Seller experience
 
-Sign in, create a listing in the dashboard, save it, then open **Listing Studio** to review and export. The preview uses a default-deny API list. Shared marketplace publishing, inventory sync, repricing, configuration, team features, and new checkout are disabled in this mode. This is intentional until independently verified end to end. Existing cancellation and billing portal routes remain available; do not run a paid pilot on this branch.
+Sign in, create a listing in the dashboard, save it, then select **Prepare export** on its history row to open that draft in Listing Studio. The preview uses a default-deny API list. Shared marketplace publishing, inventory sync, repricing, configuration, team features, and new checkout are disabled in this mode. This is intentional until independently verified end to end. Existing cancellation and billing portal routes remain available; do not run a paid pilot on this branch.
 
 Per-account directories hold drafts, templates and photos. The directory is derived from the stable Google subject after a verified-email check; neither SKU nor a path supplied by a browser chooses the seller. An older local installation’s global files are **not** automatically copied or assigned to any account. Back up the existing installation and plan a reviewed migration before switching modes.
 
@@ -19,6 +19,8 @@ Per-account directories hold drafts, templates and photos. The directory is deri
 ## Evidence and quality gates
 
 `npm test` runs the existing suite and hosted-preview suites. `npm run test:preview:coverage` writes LCOV for the new tests. It can be imported as `sonar.javascript.lcov.reportPaths=coverage-preview.lcov` into an existing SonarQube project after configuration. It is not a whole-repo coverage gate or evidence that a Sonar analysis ran.
+
+Run `npx playwright install chromium --only-shell` followed by `npm run test:browser` to verify the desktop and mobile browser flows. The browser suite uses a deterministic AI response; the app serves, saves, reopens and exports the draft through the actual HTTP routes. Nothing is published.
 
 The two-seller test uses real HTTP requests and real local image processing with simulated Google and eBay transport. It verifies two shops, two sessions, one shared SKU across accounts, separate drafts and images, state binding, and disabled hosted publish and checkout routes. It does not open a live provider session.
 

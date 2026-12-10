@@ -6,7 +6,7 @@ This document defines the GitHub repository description, tags, and README header
 
 ## 📄 Repository Details
 
-- **Repository Name**: `ebay-lister-pro`
+- **Repository Name**: `listai-pro`
 - **Description**: `Zero-dependency enterprise-grade Multi-Channel eBay Lister & Reseller Platform. Concurrently cross-lists to eBay, Shopify, WooCommerce, and Etsy with local-first file database.`
 - **Website**: `https://ebaylisterpro.com`
 - **Topics / Tags**: `ebay-api`, `cross-posting`, `reseller-tool`, `zero-dependencies`, `nodejs`, `local-first`, `gemini-vision`, `ecommerce-tools`

@@ -2,7 +2,7 @@ name: CI Pipeline
 
 on:
   push:
-    branches: [master]
+    branches: [master, "peaches/list-ai-pro-release-foundation"]
   pull_request:
     branches: [master]
 
@@ -22,8 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24]
-    env:
-      LISTER_STATE_DIR: ${{ runner.temp }}/listai-state
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,4 +33,22 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Check JavaScript syntax
         run: git ls-files -z '*.js' | xargs -0 -r -n1 node --check
-      - run: npm test
+      - name: Run Node tests with isolated workspace state
+        env:
+          LISTER_STATE_DIR: ${{ runner.temp }}/listai-state
+        run: npm test
+  seller-browser:
+    name: Seller workflow (desktop and mobile Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm run test:browser

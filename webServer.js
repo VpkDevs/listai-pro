@@ -1522,7 +1522,7 @@ async function lookupBarcodeOnDiscogs(code, token) {
         headers: {
           "Accept": "application/json",
           "Authorization": `Discogs token=${token}`,
-          "User-Agent": "ebay-lister-pro/1.0"
+          "User-Agent": "listai-pro/1.0"
         }
       },
       2, 500
@@ -1565,7 +1565,7 @@ async function lookupBarcodeOnMusicBrainz(code) {
       {
         headers: {
           "Accept": "application/json",
-          "User-Agent": "ebay-lister-pro/1.0 (barcode lookup)"
+          "User-Agent": "listai-pro/1.0 (barcode lookup)"
         }
       },
       2, 500
@@ -5823,7 +5823,7 @@ function startWebGuiServer(port = 45900, { host = '127.0.0.1', openBrowser = fal
   // Local use stays on loopback; container deployments explicitly opt in.
   server.listen(port, host, () => {
     console.log(`\n======================================================`);
-    console.log(`🚀 ListAI Pro (ebay-lister-pro) GUI server started!`);
+    console.log(`🚀 ListAI Pro (listai-pro) GUI server started!`);
     console.log(`🔗 Listening on ${host}:${server.address().port}`);
     console.log(`======================================================\n`);
     

@@ -1155,7 +1155,7 @@ Use this content:
 
 ## Overview
 
-`ebay-lister-pro` is a CommonJS Node.js application with a vanilla HTML/CSS/JavaScript dashboard. `webServer.js` serves the dashboard and API routes. `simple-lister-pro.js` runs the folder watcher and interactive listing workflow. Marketplace and AI integrations live in focused modules:
+`listai-pro` is a CommonJS Node.js application with a vanilla HTML/CSS/JavaScript dashboard. `webServer.js` serves the dashboard and API routes. `simple-lister-pro.js` runs the folder watcher and interactive listing workflow. Marketplace and AI integrations live in focused modules:
 
 - `ebayClient.js`: eBay auth, inventory, offers, policies, comps, repricing, VeRO helpers.
 - `geminiClient.js`: Gemini Vision listing generation and schema repair.

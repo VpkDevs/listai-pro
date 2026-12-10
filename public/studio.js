@@ -63,9 +63,10 @@
     const image = element('img');
     image.loading = 'lazy';
     image.alt = '';
-    image.addEventListener('load', () => {
-      if (node.firstChild === placeholder) node.replaceChildren(image);
+    image.addEventListener('error', () => {
+      if (node.firstChild === image) node.replaceChildren(placeholder);
     }, { once: true });
+    node.replaceChildren(image);
     image.src = reference;
   }
 
@@ -180,6 +181,12 @@
       $['search'].disabled = false;
       $['status-filter'].disabled = false;
       renderCatalog();
+      const linkedSku = new URLSearchParams(location.hash.slice(1)).get('sku');
+      if (linkedSku) {
+        const linked = listings.find(item => item.sku === linkedSku);
+        if (linked) select(linked, true);
+        else state($['catalog-message'], 'That listing isn’t in your catalog. Choose another listing.');
+      }
     } catch {
       state($['catalog-message'], 'Couldn’t load the catalog. Check your connection and try again.', true);
       showCatalogActions('retry');

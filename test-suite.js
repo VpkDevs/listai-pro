@@ -8,6 +8,14 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+
+// Each test process owns its state, including billing, even in a developer checkout.
+const testParent = process.env.LISTER_STATE_DIR || os.tmpdir();
+fs.mkdirSync(testParent, { recursive: true });
+const testRoot = fs.mkdtempSync(path.join(testParent, 'listai-suite-'));
+process.env.LISTER_STATE_DIR = testRoot;
+test.after(() => fs.rmSync(testRoot, { recursive: true, force: true }));
 
 const config = require('./config');
 
@@ -32,7 +40,7 @@ const webServer = require('./webServer');
 const REAL_FETCH = global.fetch;
 
 // Use separate paths for test output to avoid polluting real database/logs
-const testDir = path.join(process.cwd(), 'test-sandbox');
+const testDir = path.join(testRoot, 'fixtures');
 if (!fs.existsSync(testDir)) {
   fs.mkdirSync(testDir);
 }
@@ -47,39 +55,6 @@ config.uploadTempDir = testDir;
 config.templatesPath = path.join(testDir, 'test-templates.json');
 config.notificationsPath = path.join(testDir, 'test-notifications.json'); // [WAVE1-B]
 config.teamPath = path.join(testDir, 'test-team.json'); // [WAVE1-D]
-
-// Cleanup helper
-function cleanupSandbox() {
-  const files = [
-    config.historyPath,
-    `${config.historyPath}.tmp`,
-    `${config.historyPath}.bak`,
-    config.dlqPath,
-    `${config.dlqPath}.tmp`,
-    `${config.dlqPath}.bak`,
-    config.tempPath,
-    config.recoveryPath,
-    config.logPath,
-    // [WAVE1-A]
-    config.templatesPath,
-    `${config.templatesPath}.tmp`,
-    `${config.templatesPath}.bak`,
-    config.notificationsPath, // [WAVE1-B]
-    `${config.notificationsPath}.tmp`, // [WAVE1-B]
-    `${config.notificationsPath}.bak`, // [WAVE1-B]
-    config.teamPath, // [WAVE1-D]
-    `${config.teamPath}.tmp`, // [WAVE1-D]
-    `${config.teamPath}.bak`, // [WAVE1-D]
-    path.join(testDir, 'mock-image.png'),
-    path.join(testDir, 'mock-image.jpg')
-  ];
-  for (const f of files) {
-    try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (e) {}
-  }
-  try { if (fs.existsSync(testDir)) fs.rmdirSync(testDir); } catch (e) {}
-}
-
-test.after(cleanupSandbox);
 
 // ==========================================
 // 1. Config Tests
@@ -1426,7 +1401,7 @@ test('Google OAuth login callback, Stripe Webhook, and WooCommerce/Etsy crosslis
     const originalWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
     process.env.STRIPE_WEBHOOK_SECRET = "whsec_mocksecret";
 
-    const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+    const billingDbPath = config.billingDbPath;
     if (fs.existsSync(billingDbPath)) {
       try { fs.unlinkSync(billingDbPath); } catch (e) {}
     }
@@ -1599,7 +1574,7 @@ test('Google OAuth login callback, Stripe Webhook, and WooCommerce/Etsy crosslis
     process.env.GOOGLE_CLIENT_ID = "mock-client-id";
     process.env.GOOGLE_CLIENT_SECRET = "mock-client-secret";
 
-    const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+    const billingDbPath = config.billingDbPath;
     const billingHistory = {};
     billingHistory["google-user@test.com"] = { premium: true, subscriptionId: "sub_delete_123" };
     utils.writeJsonFileSecure(billingDbPath, billingHistory);
@@ -4311,7 +4286,7 @@ test('Wave 1D: bulk CSV import and Power Seller team seats', async (t) => {
     ? fs.readFileSync(config.historyPath, 'utf8') : null;
   const teamBackup = fs.existsSync(config.teamPath)
     ? fs.readFileSync(config.teamPath, 'utf8') : null;
-  const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+  const billingDbPath = config.billingDbPath;
   const billingBackup = fs.existsSync(billingDbPath)
     ? fs.readFileSync(billingDbPath, 'utf8') : null;
 
@@ -4626,7 +4601,7 @@ test('Metering: per-user generation counts and plan caps', async (t) => {
   config.usagePath = path.join(testDir, 'test-usage.json');
   const teamBackup = fs.existsSync(config.teamPath)
     ? fs.readFileSync(config.teamPath, 'utf8') : null;
-  const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+  const billingDbPath = config.billingDbPath;
   const billingBackup = fs.existsSync(billingDbPath)
     ? fs.readFileSync(billingDbPath, 'utf8') : null;
   const savedGoogleClientId = process.env.GOOGLE_CLIENT_ID;
@@ -4982,7 +4957,7 @@ test('BYOK: key storage, generation routing, and the overflow valve', async (t) 
   config.usagePath = path.join(testDir, 'test-usage-byok.json');
   const teamBackup = fs.existsSync(config.teamPath)
     ? fs.readFileSync(config.teamPath, 'utf8') : null;
-  const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+  const billingDbPath = config.billingDbPath;
   const billingBackup = fs.existsSync(billingDbPath)
     ? fs.readFileSync(billingDbPath, 'utf8') : null;
   const savedGoogleClientId = process.env.GOOGLE_CLIENT_ID;
@@ -5447,7 +5422,7 @@ test('BYOK: key storage, generation routing, and the overflow valve', async (t) 
 //    generation handlers.
 // ═══════════════════════════════════════════════════════════════════════════
 test('Hardening: free-premium paths closed, checkout/webhook correct, analyze decoupled', async (t) => {
-  const billingDbPath = path.join(process.cwd(), 'scratch', 'billing_status.json');
+  const billingDbPath = config.billingDbPath;
   const billingBackup = fs.existsSync(billingDbPath) ? fs.readFileSync(billingDbPath, 'utf8') : null;
   const teamBackup = fs.existsSync(config.teamPath) ? fs.readFileSync(config.teamPath, 'utf8') : null;
   const originalUsagePath = config.usagePath;

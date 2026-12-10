@@ -18,7 +18,7 @@ Lister Pro is positioned as the **only 100% zero-dependency, self-hosted multi-c
 
 ## 🚦 Target Launch Channels
 
-Based on the [Channel Fitness Matrix](file:///c:/Users/MQ420_OL/DEV/ebay-lister-pro/docs/founder/CHANNEL_FITNESS_MATRIX.md), the primary channels for the launch are:
+Based on the [Channel Fitness Matrix](file:///c:/Users/MQ420_OL/DEV/listai-pro/docs/founder/CHANNEL_FITNESS_MATRIX.md), the primary channels for the launch are:
 
 1. **Product Hunt**: Driving tech-savvy merchant signups and initial domain backlinks.
 2. **Reddit (r/flipping)**: Tapping into the core target audience of active part-time and full-time resellers.

@@ -1,5 +1,5 @@
 {
-  "name": "ebay-lister-pro",
+  "name": "listai-pro",
   "version": "1.0.0",
   "description": "Zero-dependency enterprise-grade Multi-Channel eBay Lister & Reseller Platform",
   "main": "start.js",
@@ -10,7 +10,8 @@
     "dev": "node start.js",
     "test": "node test-suite.js && npm run test:preview",
     "test:preview": "node --test test/*.test.js",
-    "test:preview:coverage": "node --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage-preview.lcov --test test/*.test.js"
+    "test:preview:coverage": "node --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage-preview.lcov --test test/*.test.js",
+    "test:browser": "node scripts/studio-browser-smoke.js && node scripts/seller-browser-e2e.js"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -22,5 +23,8 @@
   },
   "optionalDependencies": {
     "@img/sharp-wasm32": "^0.35.5"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
   }
 }

@@ -96,7 +96,7 @@
 
     /* ── Reset & Base ────────────────────────────────── */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    html { font-size: 15px; scroll-behavior: smooth; }
+    html { font-size: 15px; }
     body {
       font-family: 'Outfit', system-ui, sans-serif;
       background: var(--bg);
@@ -1198,6 +1198,18 @@
       pointer-events: auto;
       cursor: pointer;
     }
+    @media (max-width: 640px) {
+      /* Keep notices away from the save and publish controls. */
+      .toast-tray { top: calc(env(safe-area-inset-top) + 68px); bottom: auto; left: 12px; right: 12px; }
+      .toast { align-self: flex-end; max-width: 100%; }
+      .listing-actions {
+        position: sticky; bottom: 0; z-index: 11;
+        padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+        background: var(--surface);
+        border-top: 1px solid var(--border);
+      }
+      .listing-actions .btn { min-height: 44px; min-width: 0; white-space: normal; }
+    }
     .toast.closing { animation: toast-out 0.22s var(--ease-in-out-expo) forwards; }
     @keyframes toast-in  { from { opacity:0; transform: translateX(24px); } to { opacity:1; transform:none; } }
     @keyframes toast-out { to   { opacity:0; transform: translateX(24px); } }
@@ -1320,9 +1332,34 @@
     @media (max-width: 700px) {
       .sidebar { transform: translateX(-100%); }
       .sidebar.mobile-open { transform: none; }
-      .main-wrapper { margin-left: 0; }
+      html { overflow-x: clip; }
+      .main-wrapper { margin-left: 0; min-width: 0; width: 100%; }
+      .topbar { gap: 8px; }
+      .topbar__right { gap: 6px; }
+      .topbar__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #apiStatusText { max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .metrics-grid { grid-template-columns: 1fr 1fr; }
-      .grid-2 { grid-template-columns: 1fr; }
+      .grid-2, .listing-grid { grid-template-columns: minmax(0, 1fr); }
+      .content { padding: 20px 14px; min-width: 0; }
+      #formContainer { overflow: visible; }
+      #formContainer > .card__title, #formContainer > .card__title > div { flex-wrap: wrap; gap: 6px; }
+      #historyTableContainer table, #historyTableContainer thead, #historyTableContainer tbody { display: block; }
+      #historyTableContainer thead th:not(:first-child) { display: none; }
+      #historyTableContainer tbody tr {
+        display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 6px 8px; padding: 12px; margin: 8px 0;
+        border: 1px solid var(--border); border-radius: var(--radius-lg);
+      }
+      #historyTableContainer tbody td { display: block; min-width: 0; padding: 0; border: 0; }
+      #historyTableContainer tbody td:nth-child(5) {
+        grid-row: 1; grid-column: 2 / -1; font-weight: 700;
+        max-width: none !important; white-space: normal !important; overflow-wrap: anywhere;
+      }
+      #historyTableContainer tbody td:nth-child(2), #historyTableContainer tbody td:nth-child(3),
+      #historyTableContainer tbody td:nth-child(4) { grid-column: 1 / -1; overflow-wrap: anywhere; }
+      #historyTableContainer tbody td:last-child { grid-column: 1 / -1; }
+      #historyTableContainer .action-group { flex-wrap: wrap; gap: 6px; }
+      #historyTableContainer .action-group .btn { min-height: 38px; }
     }
     @media (max-width: 700px) and (hover: hover) {
       * { cursor: auto !important; }
@@ -2056,7 +2093,7 @@
         </div>
 
         <!-- Publish buttons -->
-        <div style="display:flex;gap:12px;margin-top:4px;">
+        <div class="listing-actions" style="display:flex;gap:12px;margin-top:4px;">
           <button class="btn btn--primary" id="publishBtn" disabled onclick="publishListing()" style="flex:1.5;">
             🚀 Publish to eBay
           </button>
@@ -5326,11 +5363,12 @@
         repricerAction = `<button class="btn btn--ghost btn--xs" onclick="openRepricerModal('${escHtml(item.sku)}', ${item.priceFloor !== undefined && item.priceFloor !== null ? item.priceFloor : 'null'}, ${item.priceCap !== undefined && item.priceCap !== null ? item.priceCap : 'null'}, ${!!item.priceLocked})">⚙️ Reprice</button>`;
       }
 
+      const studioLink = `<a class="btn btn--${hostedPreview ? 'primary' : 'ghost'} btn--xs" href="/studio#sku=${encodeURIComponent(item.sku)}">Prepare export</a>`;
       let actions = '';
       if (isDraft) {
         actions = `<button class="btn btn--secondary btn--xs" onclick="loadDraftIntoEditor('${escHtml(item.sku)}')">Edit</button>
-                   <button class="btn btn--primary btn--xs" onclick="publishDraft('${escHtml(item.sku)}')">Publish</button>
-                   ${repricerAction}
+                   ${hostedPreview ? studioLink : `<button class="btn btn--primary btn--xs" onclick="publishDraft('${escHtml(item.sku)}')">Publish</button> ${studioLink}`}
+                   ${hostedPreview ? '' : repricerAction}
                    <button class="btn btn--danger btn--xs" onclick="deleteHistoryItem('${escHtml(item.sku)}')">Delete</button>`;
       } else if (!isEnded) {
         actions = `<button class="btn btn--danger btn--xs" onclick="endListing('${escHtml(item.sku)}','${escHtml(item.offerId||'')}')">End</button>
@@ -5364,8 +5402,8 @@
         }
       }
 
-      return `<tr>
-        <td><input type="checkbox" class="row-select" data-sku="${escHtml(item.sku)}" ${bulkSelectedSkus.has(item.sku) ? 'checked' : ''} onchange="toggleBulkSelection('${escHtml(item.sku)}', this.checked)" aria-label="Select listing ${escHtml(item.sku)}" /></td>
+      return `<tr role="row">
+        <td role="cell"><input type="checkbox" class="row-select" data-sku="${escHtml(item.sku)}" ${bulkSelectedSkus.has(item.sku) ? 'checked' : ''} onchange="toggleBulkSelection('${escHtml(item.sku)}', this.checked)" aria-label="Select listing ${escHtml(item.sku)}" /></td>
         <td style="color:var(--text-muted);white-space:nowrap;">${date}</td>
         <td><span class="sku-mono">${escHtml(item.sku)}</span></td>
         <td><span class="sku-mono">${lid}</span></td>

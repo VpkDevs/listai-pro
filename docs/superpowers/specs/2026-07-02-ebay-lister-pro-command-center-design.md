@@ -2,7 +2,7 @@
 
 ## Goal
 
-Tremendously improve `ebay-lister-pro` by turning the existing dashboard into a more usable seller command center while preserving the current native Node.js and vanilla HTML/CSS/JS architecture. The upgrade should make daily listing work faster, make cross-channel failures easier to understand and recover from, and reduce maintenance risk in the most active code paths.
+Tremendously improve `listai-pro` by turning the existing dashboard into a more usable seller command center while preserving the current native Node.js and vanilla HTML/CSS/JS architecture. The upgrade should make daily listing work faster, make cross-channel failures easier to understand and recover from, and reduce maintenance risk in the most active code paths.
 
 ## Current Context
 
