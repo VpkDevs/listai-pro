@@ -18,6 +18,9 @@ async function exercise(browser, root, photo, mobile) {
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     const failures = [];
+    page.on('response', response => {
+      if (response.status() === 429) failures.push('Rate-limited: ' + new URL(response.url()).pathname);
+    });
     page.on('pageerror', error => failures.push(error.message));
     await context.route('**/*', route => route.request().url().startsWith(root + '/') ? route.continue() : route.abort());
     const title = mobile ? 'Porcelain dish on mobile' : 'Porcelain dish on desktop';
@@ -98,7 +101,7 @@ async function main() {
     if (target.hostname !== '127.0.0.1') throw new Error('Outbound network is disabled in the browser test');
     return nativeFetch(input, options);
   };
-  const { startWebGuiServer } = require('../webServer');
+  const { startWebGuiServer, resetRateLimits } = require('../webServer');
   const server = startWebGuiServer(0);
   let browser;
   try {
@@ -106,7 +109,12 @@ async function main() {
     browser = await chromium.launch({ executablePath: process.env.STUDIO_CHROMIUM_PATH || undefined });
     const root = 'http://127.0.0.1:' + server.address().port;
     const photo = await sharp({ create: { width: 600, height: 600, channels: 3, background: '#197d96' } }).png().toBuffer();
-    for (const mobile of (process.env.TEST_MOBILE_ONLY ? [true] : [false, true])) await exercise(browser, root, photo, mobile);
+    for (const mobile of [false, true]) {
+      // Separate test visitors share a loopback IP here. Keep each full journey
+      // subject to the production limiter, with a fresh bucket for each visitor.
+      resetRateLimits();
+      await exercise(browser, root, photo, mobile);
+    }
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
