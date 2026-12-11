@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="Try an editable List AI Pro sample listing without signing in."
+    />
+    <title>Sample Workbench | List AI Pro</title>
+    <link rel="stylesheet" href="/try/workbench.css" />
+    <script defer src="/try/workbench.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to workbench</a>
+    <header>
+      <a class="brand" href="/landing"
+        ><span aria-hidden="true">◩</span> LIST AI <strong>PRO</strong></a
+      ><a class="back" href="/landing"
+        >Back to overview
+        <svg
+          class="arrow"
+          viewBox="0 0 16 16"
+          width="14"
+          height="14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          aria-hidden="true"
+        >
+          <path d="M4 12 12 4M5 4h7v7" /></svg
+      ></a>
+    </header>
+    <main id="main">
+      <div class="intro">
+        <p class="eyebrow">
+          <span></span> GUEST WORKBENCH
+          <span class="secondary">/ DEMO 001</span>
+        </p>
+        <h1>A listing you can<br /><em>make your own.</em></h1>
+        <p>
+          Start with two sample images and a ready-to-edit draft. Change the
+          details, then copy a listing you can paste anywhere.
+        </p>
+        <ul class="badges" aria-label="Sample requirements">
+          <li>No account</li>
+          <li>No API key</li>
+          <li>No payment</li>
+        </ul>
+        <a class="jump" href="#editor">Jump to the editable draft ↓</a>
+      </div>
+      <noscript
+        ><p class="notice">
+          Turn on JavaScript to edit the sample. The two images and draft below
+          are still available to read.
+        </p></noscript
+      >
+      <div class="desk">
+        <section class="card gallery" aria-labelledby="media-title">
+          <div class="section-head">
+            <span class="ordinal">01 /</span>
+            <h2 id="media-title">Sample media</h2>
+            <span class="tag">02 VIEWS</span>
+          </div>
+          <figure>
+            <img
+              id="hero-image"
+              src="/try/cup-front.svg"
+              width="640"
+              height="466"
+              alt="Illustration of a blue ceramic mug, viewed from the front"
+            />
+            <figcaption id="caption">01 / FRONT VIEW</figcaption>
+          </figure>
+          <div class="thumbs" role="group" aria-label="Sample image views">
+            <button type="button" data-image="front" aria-pressed="true">
+              <img
+                src="/try/cup-front.svg"
+                alt=""
+                width="56"
+                height="42"
+              />Front view
+            </button>
+            <button type="button" data-image="detail" aria-pressed="false">
+              <img src="/try/cup-top.svg" alt="" width="56" height="42" />Glaze
+              detail
+            </button>
+          </div>
+          <p class="hint">
+            Illustrative images, not a real inventory item. Photos are uploaded
+            separately in a real marketplace handoff.
+          </p>
+        </section>
+        <section
+          class="card editor"
+          id="editor"
+          tabindex="-1"
+          aria-labelledby="edit-title"
+        >
+          <div class="section-head">
+            <span class="ordinal">02 /</span>
+            <h2 id="edit-title">Edit the draft</h2>
+            <button
+              class="text-button"
+              id="reset"
+              disabled
+              type="reset"
+              form="draft-form"
+            >
+              Reset sample
+            </button>
+          </div>
+          <form id="draft-form">
+            <fieldset id="editable" disabled>
+              <label for="title">Listing title</label>
+              <input
+                id="title"
+                name="title"
+                maxlength="80"
+                required
+                value="Indigo Stoneware Mug · Speckled Glaze"
+              />
+              <div class="field-foot">
+                <span>Keep it descriptive.</span
+                ><span id="title-count" aria-hidden="true"></span>
+              </div>
+              <div class="fields">
+                <div>
+                  <label for="price"
+                    >Asking price <span class="low">/ USD</span></label
+                  ><input
+                    id="price"
+                    name="price"
+                    type="number"
+                    inputmode="decimal"
+                    min="0.01"
+                    max="1000000"
+                    step="0.01"
+                    required
+                    value="24.00"
+                    aria-describedby="price-note"
+                  />
+                </div>
+                <div>
+                  <label for="condition">Condition</label
+                  ><select id="condition" name="condition">
+                    <option>New</option>
+                    <option selected>Used – excellent</option>
+                    <option>Used – good</option>
+                    <option>Used – fair</option>
+                  </select>
+                </div>
+              </div>
+              <p class="hint" id="price-note">
+                Example price, not market data or an appraisal.
+              </p>
+              <label for="description">Description</label>
+              <textarea
+                id="description"
+                name="description"
+                rows="4"
+                maxlength="1500"
+                required
+              >
+Indigo stoneware mug with a speckled glaze and an unglazed foot. Holds approximately 12 fl oz. Light shelf wear; no chips or cracks noted.</textarea
+              >
+              <div class="handoff">
+                <div>
+                  <span class="ordinal">03 / HANDOFF</span>
+                  <h3>Ready to copy</h3>
+                  <p class="hint">Plain text. Nothing gets posted.</p>
+                </div>
+                <button id="copy" class="primary" type="submit">
+                  Copy listing
+                  <svg
+                    class="arrow"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 12 12 4M5 4h7v7" />
+                  </svg>
+                </button>
+              </div>
+              <p id="feedback" class="feedback" role="status"></p>
+              <details id="output">
+                <summary>View text / copy manually</summary>
+                <label for="export-text" class="sr-only">Listing text</label
+                ><textarea
+                  id="export-text"
+                  rows="8"
+                  readonly
+                  spellcheck="false"
+                ></textarea>
+              </details>
+            </fieldset>
+          </form>
+        </section>
+      </div>
+      <footer>
+        <p>
+          <strong>Just a sample.</strong> Edits stay in this tab and disappear
+          on reload. No listing or account is created.
+        </p>
+        <a href="/landing#pricing"
+          >See options for your own photos
+          <svg
+            class="arrow"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="M4 12 12 4M5 4h7v7" /></svg
+        ></a>
+      </footer>
+    </main>
+  </body>
+</html>

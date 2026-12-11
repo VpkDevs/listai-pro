@@ -42,6 +42,13 @@ listai-pro/
 
 ## 🛠️ Quick Start Guide
 
+### Try the sample workbench
+
+Open `/landing` and choose **Try a sample listing**, or visit `/try` directly. The two illustrated sample views and editable draft work without an account, a key, a payment, or a marketplace connection. Edits live only in the current tab. Copy produces plain text, not a post or a photo package. Sample prices are illustrative; the real dashboard uses active asking prices or estimates, not sold-price evidence.
+
+Run `npx playwright install chromium --only-shell` and `npm run test:sample` to test the guest path in desktop and mobile Chromium. The test exercises the actual HTTP routes and blocks external requests. It does not cover Android hardware, AI generation, sign-in, publishing, or billing.
+
+
 ### 1. Run the Configuration Wizard
 Before starting the application, run the interactive bootstrap wizard to check environment preconditions and initialize your `.env` file settings:
 ```bash

@@ -8,7 +8,8 @@
     "bootstrap": "node bootstrap.js",
     "start": "node start.js",
     "dev": "node start.js",
-    "test": "node test-suite.js"
+    "test": "node test-suite.js",
+    "test:sample": "node scripts/sample-browser-e2e.js"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -20,5 +21,8 @@
   },
   "optionalDependencies": {
     "@img/sharp-wasm32": "^0.35.5"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
   }
 }

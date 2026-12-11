@@ -20,6 +20,7 @@ const sourcingAnalytics = require('./lib/sourcingAnalytics');
 const inventorySync = require('./lib/inventorySync');
 const repricerLib = require('./lib/repricer');
 const kpiEngine = require('./lib/kpiEngine');
+const { serveSampleWorkbench } = require('./lib/sampleWorkbench');
 
 function sendError(res, err, status = 500) {
   if (res.headersSent || res.writableEnded) return;
@@ -2011,6 +2012,8 @@ function startWebGuiServer(port = 45900) {
           return;
         }
     
+    if (serveSampleWorkbench(req, res, parsedUrl.pathname)) return;
+
     // Authentication Check Middleware
     const openPaths = [
       '/', '/index.html',
